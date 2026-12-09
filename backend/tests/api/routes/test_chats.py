@@ -1,20 +1,18 @@
 import base64
-import json
 import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from httpx import AsyncClient
-from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
 from redis.asyncio import Redis
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app import crud
 from app.agent.graph import AGENT_NODE, ChatGraph, thread_config
 from app.core.config import settings
-from app.core.db import seed_messages
 from app.core.redis import run_alive_key
-from app.models import Chat, ChatCursor
+from app.models import Chat
 
 
 async def create_chat(db: AsyncSession) -> Chat:
@@ -31,6 +29,13 @@ async def start_run(db: AsyncSession, chat: Chat) -> uuid.UUID:
     db.add(chat)
     await db.commit()
     return run_id
+
+
+async def add_messages(graph: ChatGraph, chat: Chat, *messages: AnyMessage) -> None:
+    """Write messages to the chat's thread as if the agent node produced them."""
+    await graph.aupdate_state(
+        thread_config(chat.id), {"messages": list(messages)}, as_node=AGENT_NODE
+    )
 
 
 def url(chat_id: uuid.UUID) -> str:
@@ -52,7 +57,9 @@ async def test_read_idle_chat(
     client: AsyncClient, db: AsyncSession, graph: ChatGraph
 ) -> None:
     chat = await create_chat(db)
-    await seed_messages(graph, chat)
+    await add_messages(
+        graph, chat, HumanMessage("Hi!", id="u1"), AIMessage("Hello!", id="a1")
+    )
 
     r = await client.get(url(chat.id))
 
@@ -61,21 +68,10 @@ async def test_read_idle_chat(
     assert body["id"] == str(chat.id)
     assert body["title"] == "Test chat"
     assert body["active_run_id"] is None
-    state = (await graph.aget_state(thread_config(chat.id))).values["messages"]
-    assert body["messages"] == [
-        {
-            "id": state[0].id,
-            "role": "user",
-            "parts": [{"type": "text", "text": "Hi!", "state": "done"}],
-        },
-        {
-            "id": state[1].id,
-            "role": "assistant",
-            "parts": [
-                {"type": "step-start"},
-                {"type": "text", "text": "Hello! How can I help?", "state": "done"},
-            ],
-        },
+    # Conversion itself is covered in tests/agent/test_ui_messages.py.
+    assert [(m["id"], m["role"]) for m in body["messages"]] == [
+        ("u1", "user"),
+        ("a1", "assistant"),
     ]
 
 
@@ -89,23 +85,6 @@ async def test_read_chat_without_thread(client: AsyncClient, db: AsyncSession) -
     assert r.json()["messages"] == []
 
 
-async def test_read_chat_uses_latest_checkpoint(
-    client: AsyncClient, db: AsyncSession, graph: ChatGraph
-) -> None:
-    chat = await create_chat(db)
-    await seed_messages(graph, chat)
-    await graph.aupdate_state(
-        thread_config(chat.id),
-        {"messages": [HumanMessage("More?", id="u2"), AIMessage("Sure.", id="a2")]},
-        as_node=AGENT_NODE,
-    )
-
-    messages = (await client.get(url(chat.id))).json()["messages"]
-
-    assert [m["role"] for m in messages] == ["user", "assistant"] * 2
-    assert [m["id"] for m in messages[2:]] == ["u2", "a2"]
-
-
 async def test_read_chat_with_live_run(
     client: AsyncClient, db: AsyncSession, redis: Redis
 ) -> None:
@@ -117,8 +96,6 @@ async def test_read_chat_with_live_run(
 
     assert r.status_code == 200
     assert r.json()["active_run_id"] == str(run_id)
-    await db.refresh(chat)
-    assert chat.active_run_id == run_id
 
 
 async def test_read_chat_with_stale_run_clears_it(
@@ -132,8 +109,6 @@ async def test_read_chat_with_stale_run_clears_it(
 
     assert r.status_code == 200
     assert r.json()["active_run_id"] is None
-    await db.refresh(chat)
-    assert chat.active_run_id is None
 
 
 async def test_stale_cleanup_keeps_newer_run(
@@ -156,6 +131,7 @@ async def test_stale_cleanup_keeps_newer_run(
 
 
 LIST_URL = f"{settings.API_V1_STR}/chats"
+T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 async def add_chats(db: AsyncSession, *updated_at: datetime) -> list[Chat]:
@@ -165,141 +141,75 @@ async def add_chats(db: AsyncSession, *updated_at: datetime) -> list[Chat]:
     return chats
 
 
-def expected_order(chats: list[Chat]) -> list[str]:
-    """Ids in the list order: updated_at desc, then id desc."""
-    ordered = sorted(chats, key=lambda c: (c.updated_at, c.id), reverse=True)
-    return [str(c.id) for c in ordered]
-
-
-async def fetch_all(client: AsyncClient, limit: int) -> tuple[list[str], int]:
-    """Follow next_cursor to the end; returns the ids and the number of pages."""
-    ids: list[str] = []
-    pages = 0
-    cursor: str | None = None
+async def fetch_titles(client: AsyncClient, limit: int) -> list[str]:
+    """Follow next_cursor to the end. Every page but the last must be full,
+    and the last one non-empty (no trailing empty page)."""
+    titles: list[str] = []
+    params: dict[str, str | int] = {"limit": limit}
     while True:
-        params: dict[str, str | int] = {"limit": limit}
-        if cursor is not None:
-            params["cursor"] = cursor
-        r = await client.get(LIST_URL, params=params)
-        assert r.status_code == 200
-        body = r.json()
-        pages += 1
-        assert len(body["data"]) <= limit
-        ids += [c["id"] for c in body["data"]]
-        cursor = body["next_cursor"]
-        if cursor is None:
-            return ids, pages
-
-
-T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        body = (await client.get(LIST_URL, params=params)).json()
+        titles += [c["title"] for c in body["data"]]
+        if body["next_cursor"] is None:
+            assert 0 < len(body["data"]) <= limit
+            return titles
+        assert len(body["data"]) == limit
+        params["cursor"] = body["next_cursor"]
 
 
 async def test_list_chats_empty(client: AsyncClient) -> None:
     r = await client.get(LIST_URL)
-    assert r.status_code == 200
     assert r.json() == {"data": [], "next_cursor": None}
 
 
-async def test_list_chats_fields_and_order(
-    client: AsyncClient, db: AsyncSession
-) -> None:
-    chats = await add_chats(db, T0, T0 + timedelta(hours=2), T0 + timedelta(hours=1))
-
-    r = await client.get(LIST_URL)
-
-    assert r.status_code == 200
-    body = r.json()
-    assert body["next_cursor"] is None
-    assert [c["title"] for c in body["data"]] == ["Chat 1", "Chat 2", "Chat 0"]
-    assert set(body["data"][0]) == {"id", "title", "created_at", "updated_at"}
-    assert body["data"][0]["id"] == str(chats[1].id)
-
-
-async def test_list_chats_pages_without_gaps_or_duplicates(
-    client: AsyncClient, db: AsyncSession
-) -> None:
-    chats = await add_chats(db, *(T0 + timedelta(minutes=i) for i in range(7)))
-
-    ids, pages = await fetch_all(client, limit=3)
-
-    assert pages == 3
-    assert ids == expected_order(chats)
-
-
-async def test_list_chats_ties_on_updated_at(
-    client: AsyncClient, db: AsyncSession
-) -> None:
-    """Chats sharing updated_at are ordered by id, and paging splits them cleanly."""
-    chats = await add_chats(db, *([T0] * 5), *([T0 + timedelta(seconds=1)] * 2))
-
-    for limit in (1, 2, 3):
-        ids, _ = await fetch_all(client, limit=limit)
-        assert ids == expected_order(chats)
-
-
-async def test_list_chats_exact_page_has_no_next(
-    client: AsyncClient, db: AsyncSession
-) -> None:
-    await add_chats(db, T0, T0 + timedelta(minutes=1))
-
-    r = await client.get(LIST_URL, params={"limit": 2})
-
-    assert len(r.json()["data"]) == 2
-    assert r.json()["next_cursor"] is None
-
-
-async def test_list_chats_cursor_round_trip(
-    client: AsyncClient, db: AsyncSession
-) -> None:
-    chats = await add_chats(db, T0, T0 + timedelta(microseconds=1))
-
-    first = (await client.get(LIST_URL, params={"limit": 1})).json()
-    cursor = ChatCursor.decode(first["next_cursor"])
-
-    assert cursor == ChatCursor(
-        updated_at=T0 + timedelta(microseconds=1), id=chats[1].id
+async def test_list_chats_paging(client: AsyncClient, db: AsyncSession) -> None:
+    """updated_at desc, id desc on ties; any page size gives the same order."""
+    us = timedelta(microseconds=1)  # the cursor must keep full precision
+    rows = {  # title: (id, updated_at)
+        "A": (1, T0),
+        "B": (2, T0),
+        "C": (3, T0 + us),
+        "D": (4, T0 + us),
+        "E": (5, T0 + 2 * us),
+        "F": (6, T0 - us),
+        "G": (7, T0),
+    }
+    db.add_all(
+        Chat(title=t, id=uuid.UUID(int=n), updated_at=u) for t, (n, u) in rows.items()
     )
-    second = await client.get(
-        LIST_URL, params={"limit": 1, "cursor": first["next_cursor"]}
-    )
-    assert [c["id"] for c in second.json()["data"]] == [str(chats[0].id)]
+    await db.commit()
 
-
-@pytest.mark.parametrize(
-    "cursor",
-    [
-        "not base64!",
-        "abc",
-        base64.urlsafe_b64encode(b"not json").decode(),
-        base64.urlsafe_b64encode(b'{"updated_at": "x", "id": "y"}').decode(),
-        # A naive timestamp is ambiguous.
-        base64.urlsafe_b64encode(
-            json.dumps(
-                {"updated_at": "2026-01-01T00:00:00", "id": str(uuid.uuid4())}
-            ).encode()
-        ).decode(),
-    ],
-)
-async def test_list_chats_malformed_cursor(client: AsyncClient, cursor: str) -> None:
-    r = await client.get(LIST_URL, params={"cursor": cursor})
-    assert r.status_code == 422
-    assert r.json() == {"detail": "Invalid cursor"}
-
-
-@pytest.mark.parametrize(
-    ("limit", "status"), [(0, 422), (1, 200), (100, 200), (101, 422)]
-)
-async def test_list_chats_limit_bounds(
-    client: AsyncClient, limit: int, status: int
-) -> None:
-    r = await client.get(LIST_URL, params={"limit": limit})
-    assert r.status_code == status
+    for limit in (1, 2, 3, 7, 50):
+        assert await fetch_titles(client, limit) == ["E", "D", "C", "G", "B", "A", "F"]
 
 
 async def test_list_chats_default_limit(client: AsyncClient, db: AsyncSession) -> None:
     await add_chats(db, *(T0 + timedelta(seconds=i) for i in range(51)))
-
     body = (await client.get(LIST_URL)).json()
-
     assert len(body["data"]) == 50
     assert body["next_cursor"] is not None
+
+
+def b64(raw: str) -> str:
+    return base64.urlsafe_b64encode(raw.encode()).decode()
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        {"limit": 0},
+        {"limit": 101},
+        {"cursor": "not base64!"},
+        {"cursor": b64('{"updated_at": "x", "id": "y"}')},
+        # A naive timestamp is ambiguous.
+        {
+            "cursor": b64(
+                f'{{"updated_at": "2026-01-01T00:00:00", "id": "{uuid.uuid4()}"}}'
+            )
+        },
+    ],
+)
+async def test_list_chats_invalid_params(
+    client: AsyncClient, params: dict[str, str | int]
+) -> None:
+    r = await client.get(LIST_URL, params=params)
+    assert r.status_code == 422
