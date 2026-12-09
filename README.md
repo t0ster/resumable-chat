@@ -98,6 +98,40 @@ uv run bash scripts/test.sh   # SQLite + fakeredis + in-memory checkpointer, no 
 uv run bash scripts/lint.sh
 ```
 
+## Frontend
+
+`frontend/`: TanStack Start + AI SDK UI (`useChat`) + shadcn/ui (Tailwind v4),
+managed with bun. Read-only for now: it shows existing chats; the composer is
+disabled until the run endpoints exist.
+
+```bash
+cd frontend
+bun install
+cp .env.example .env   # sets BACKEND_URL (required)
+bun run dev   # http://localhost:3000
+bun run lint && bun run typecheck
+```
+
+- The browser only talks to the Start app. One catch-all server route,
+  `src/routes/api/$.ts`, forwards `/api/*` to the backend's `/api/v1/*`
+  (`proxyToBackend` in `src/lib/backend.ts`): method, body, query,
+  `accept`/`content-type`/`last-event-id`, with the response streamed back and
+  its status passed through. New backend endpoints need no frontend change.
+- Loaders use `apiFetch("/api/...")`: in the browser a normal fetch through the
+  route; during SSR it calls `proxyToBackend` in-process (no request to its own
+  origin).
+- `/chats/$chatId` loads the chat and renders `useChat({ id, messages })`
+  with shadcn's AI Elements patterns: Chat (`message-scroller`, `message`,
+  `bubble`), Reasoning and Tool (`trace`, `code-block`), Prompt Input
+  (`input-group`, disabled). Assistant text is markdown via Streamdown. A
+  running "Generating a reply" line shows when `active_run_id` is set. 404 and
+  422 render "Chat not found" / "Invalid chat id".
+- There is no list endpoint, so `/` opens a chat by id. Get the seeded one with
+  `psql … -c "select id from chat limit 1"`.
+- UI components are shadcn CLI output in `src/components/ui/` (plus
+  `code-block`'s `src/lib/highlighter.tsx` and `src/hooks/use-highlighted-code.ts`),
+  kept as generated and not linted: `bunx shadcn@latest add <name>`.
+
 ## Not yet
 
 - Auth / chat ownership (the template's `CurrentUser` can drop in)
