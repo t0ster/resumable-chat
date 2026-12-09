@@ -2,16 +2,42 @@ import uuid
 
 from langchain_core.messages import AnyMessage
 from redis.asyncio import Redis
-from sqlmodel import col, update
+from sqlmodel import col, or_, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.agent.graph import ChatGraph, thread_config
 from app.core.redis import run_alive_key
-from app.models import Chat, get_datetime_utc
+from app.models import Chat, ChatCursor, get_datetime_utc
 
 
 async def get_chat(*, session: AsyncSession, chat_id: uuid.UUID) -> Chat | None:
     return await session.get(Chat, chat_id)
+
+
+async def list_chats(
+    *, session: AsyncSession, limit: int, cursor: ChatCursor | None = None
+) -> tuple[list[Chat], ChatCursor | None]:
+    """A page of chats, most recently updated first, and the cursor after it.
+
+    The cursor is None on the last page.
+    """
+    query = select(Chat).order_by(col(Chat.updated_at).desc(), col(Chat.id).desc())
+    if cursor is not None:
+        # Rows strictly after the cursor. Expanded rather than a row-value
+        # comparison, which SQLite (tests) and the index both handle.
+        query = query.where(
+            or_(
+                col(Chat.updated_at) < cursor.updated_at,
+                (col(Chat.updated_at) == cursor.updated_at)
+                & (col(Chat.id) < cursor.id),
+            )
+        )
+    # One extra row tells whether another page follows.
+    chats = list((await session.exec(query.limit(limit + 1))).all())
+    if len(chats) <= limit:
+        return chats, None
+    chats = chats[:limit]
+    return chats, ChatCursor.after(chats[-1])
 
 
 async def get_chat_messages(

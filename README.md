@@ -41,10 +41,28 @@ Docs: http://localhost:8000/docs
 
 | Method | Path | Status |
 | - | - | - |
+| GET | `/api/v1/chats` | done |
 | GET | `/api/v1/chats/{chat_id}` | done |
 | POST | `/api/v1/chats/{chat_id}/runs/stream` | todo |
 | GET | `/api/v1/chats/{chat_id}/runs/{run_id}/stream` | todo |
 | POST | `/api/v1/chats/{chat_id}/runs/{run_id}/cancel` | todo |
+
+### `GET /api/v1/chats`
+
+```json
+{
+  "data": [{"id": "…", "title": "Demo chat", "created_at": "…", "updated_at": "…"}],
+  "next_cursor": "eyJ1cGRhdGVkX2F0Ijo…"
+}
+```
+
+- Most recently updated first; ties on `updated_at` broken by `id` (both
+  desc). Index `ix_chat_updated_at_id` backs it.
+- Cursor (keyset) paging: `?limit=` (1–100, default 50) and `?cursor=` set to
+  the previous page's `next_cursor`, which is `null` on the last page. The
+  cursor is opaque (base64 of the last row's `updated_at` and `id`); a
+  malformed one is a 422. No total count.
+- No messages or `active_run_id`: get those from `GET /chats/{chat_id}`.
 
 ### `GET /api/v1/chats/{chat_id}`
 
