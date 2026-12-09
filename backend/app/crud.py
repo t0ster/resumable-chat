@@ -7,11 +7,21 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.agent.graph import ChatGraph, thread_config
 from app.core.redis import run_alive_key
-from app.models import Chat, ChatCursor, get_datetime_utc
+from app.models import Chat, ChatCursor, PrivateChatCreate, get_datetime_utc
 
 
 async def get_chat(*, session: AsyncSession, chat_id: uuid.UUID) -> Chat | None:
     return await session.get(Chat, chat_id)
+
+
+async def create_chat(*, session: AsyncSession, chat_in: PrivateChatCreate) -> Chat:
+    chat = Chat(title=chat_in.title)
+    if chat_in.updated_at is not None:
+        chat.updated_at = chat_in.updated_at
+    session.add(chat)
+    await session.commit()
+    await session.refresh(chat)
+    return chat
 
 
 async def list_chats(

@@ -31,7 +31,7 @@ cp .env.example .env          # already done once
 docker compose up -d          # Postgres + Redis
 cd backend
 uv sync
-uv run bash scripts/prestart.sh   # creates app + checkpoint tables, seeds a demo chat, logs its id
+uv run bash scripts/prestart.sh   # creates app + checkpoint tables (no seed data)
 uv run fastapi dev app/main.py
 ```
 
@@ -43,6 +43,7 @@ Docs: http://localhost:8000/docs
 | - | - | - |
 | GET | `/api/v1/chats` | done |
 | GET | `/api/v1/chats/{chat_id}` | done |
+| POST | `/api/v1/private/chats` | done, `ENVIRONMENT=local` only (e2e test data) |
 | POST | `/api/v1/chats/{chat_id}/runs/stream` | todo |
 | GET | `/api/v1/chats/{chat_id}/runs/{run_id}/stream` | todo |
 | POST | `/api/v1/chats/{chat_id}/runs/{run_id}/cancel` | todo |
@@ -98,6 +99,39 @@ uv run bash scripts/test.sh   # SQLite + fakeredis + in-memory checkpointer, no 
 uv run bash scripts/lint.sh
 ```
 
+## E2E tests
+
+Playwright, in `frontend/tests/`. Tests create their data through the
+backend's dev-only `POST /api/v1/private/chats` (mounted when
+`ENVIRONMENT=local`), never the database, so they run against any stack.
+`PLAYWRIGHT_BASE_URL` picks the mode:
+
+- **Unset: local infra** (Postgres/Redis already running, credentials from the
+  root `.env`). Playwright starts its own backend on :8003 and the
+  production frontend server on :3001 (`E2E_BACKEND_PORT` /
+  `E2E_FRONTEND_PORT` to change); dev servers are left alone. The backend
+  (`backend/scripts/e2e.sh`) first drops and recreates `resumable_chat_e2e`
+  and flushes Redis DB 14 (`app/e2e_reset.py` refuses a name not ending in
+  `_e2e`), then creates the tables. Override with `E2E_POSTGRES_DB` / `E2E_REDIS_URL`.
+  Data stays after the run for debugging.
+
+  ```bash
+  cd frontend
+  bunx playwright install chromium   # once
+  bun run e2e                        # or: bunx playwright test --ui
+  ```
+
+- **Set: an existing stack.** Docker runs the whole stack from
+  `compose.yml` + `compose.e2e.yml` under its own project name (own volume;
+  Postgres/Redis unpublished, so no clash with local ones on 5432/6379):
+
+  ```bash
+  docker compose -p resumable-chat-e2e -f compose.yml -f compose.e2e.yml run --rm --build playwright
+  docker compose -p resumable-chat-e2e -f compose.yml -f compose.e2e.yml down -v
+  ```
+
+  The report lands in `frontend/playwright-report/`.
+
 ## Frontend
 
 `frontend/`: TanStack Start + AI SDK UI (`useChat`) + shadcn/ui (Tailwind v4),
@@ -110,6 +144,7 @@ bun install
 cp .env.example .env   # sets BACKEND_URL (required)
 bun run dev   # http://localhost:3000
 bun run lint && bun run typecheck
+bun run build && PORT=3000 bun run start   # production: Nitro server in .output/
 ```
 
 - The browser only talks to the Start app. One catch-all server route,

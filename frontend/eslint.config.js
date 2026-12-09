@@ -16,6 +16,15 @@ export default [
     },
   },
   {
+    // Build and Playwright output
+    ignores: [
+      ".e2e-build/**",
+      "playwright-report/**",
+      "test-results/**",
+      "blob-report/**",
+    ],
+  },
+  {
     // shadcn CLI output, kept as generated
     ignores: [
       "eslint.config.js",

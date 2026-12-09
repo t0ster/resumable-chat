@@ -1,0 +1,71 @@
+# Full stack for e2e tests, layered on compose.yml. Run under its own project
+# name so its database volume is separate from the dev one:
+#
+#   docker compose -p resumable-chat-e2e -f compose.yml -f compose.e2e.yml \
+#     run --rm --build playwright
+#   docker compose -p resumable-chat-e2e -f compose.yml -f compose.e2e.yml down -v
+services:
+  # Reachable only inside the network, so they don't clash with a local
+  # Postgres/Redis on 5432/6379.
+  db:
+    ports: !reset []
+  redis:
+    ports: !reset []
+
+  backend:
+    build: ./backend
+    environment:
+      ENVIRONMENT: local # mounts the /private test-data endpoints
+      POSTGRES_SERVER: db
+      # Same defaults as the db service in compose.yml.
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-changethis}
+      POSTGRES_DB: ${POSTGRES_DB:-app}
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/utils/health-check/')"
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  frontend:
+    build: ./frontend
+    environment:
+      BACKEND_URL: http://backend:8000
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://localhost:3000/').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  playwright:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.playwright
+    environment:
+      # Set, so Playwright runs against this stack instead of starting its own.
+      PLAYWRIGHT_BASE_URL: http://frontend:3000
+      CI: ${CI:-}
+    command: bunx playwright test
+    volumes:
+      - ./frontend/playwright-report:/app/frontend/playwright-report
+      - ./frontend/test-results:/app/frontend/test-results
+    depends_on:
+      frontend:
+        condition: service_healthy

@@ -1,0 +1,10 @@
+.e2e-build
+.env
+.nitro
+.output
+.tanstack
+blob-report
+dist
+node_modules
+playwright-report
+test-results

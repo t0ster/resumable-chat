@@ -47,6 +47,11 @@ class ChatDetailPublic(ChatBase):
     active_run_id: uuid.UUID | None
 
 
+class PrivateChatCreate(ChatBase):
+    # Defaults to now; set by e2e tests to control list order.
+    updated_at: datetime | None = None
+
+
 class ChatPublic(ChatBase):
     id: uuid.UUID
     created_at: datetime

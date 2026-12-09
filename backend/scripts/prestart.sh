@@ -2,5 +2,5 @@
 set -e
 set -x
 
-# Create tables and seed demo data
+# Create app and checkpoint tables
 python app/initial_data.py
