@@ -2,16 +2,20 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import StreamingResponse
 
 from app import crud
-from app.agent.ui_messages import to_ui_messages
-from app.api.deps import GraphDep, RedisDep, SessionDep
+from app.agent import runs
+from app.agent.ui_messages import to_human_message, to_ui_messages
+from app.agent.ui_stream import UI_MESSAGE_STREAM_HEADERS, to_ui_message_sse
+from app.api.deps import GraphDep, RedisDep, SessionDep, SessionFactoryDep
 from app.models import (
     ChatCursor,
     ChatDetailPublic,
     ChatPublic,
     ChatsPublic,
     InvalidCursorError,
+    RunCreate,
 )
 
 router = APIRouter(prefix="/chats", tags=["chats"])
@@ -71,4 +75,54 @@ async def read_chat(
     return ChatDetailPublic.model_validate(
         chat,
         update={"messages": to_ui_messages(messages), "active_run_id": active_run_id},
+    )
+
+
+@router.post(
+    "/{chat_id}/runs/stream",
+    response_class=StreamingResponse,
+    responses={
+        200: {"content": {"text/event-stream": {}}},
+        409: {"description": "Chat already has a run in progress"},
+    },
+)
+async def create_run_stream(
+    session: SessionDep,
+    session_factory: SessionFactoryDep,
+    redis: RedisDep,
+    graph: GraphDep,
+    chat_id: uuid.UUID,
+    run_in: RunCreate,
+) -> StreamingResponse:
+    """
+    Send a user message and stream the reply as an AI SDK UI message stream.
+
+    The body is useChat's request; only its last message (the new user
+    message) is used. A chat that does not exist yet is created. The reply is
+    generated in the background: closing this response does not stop it, and
+    `GET /chats/{chat_id}` shows it as `active_run_id` until it ends.
+    """
+    try:
+        message = to_human_message(run_in.messages[-1])
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e))
+    # useChat picks the chat id on the client: the first message creates it.
+    chat = await crud.get_or_create_chat(session=session, chat_id=chat_id)
+    if await crud.resolve_active_run(session=session, redis=redis, chat=chat):
+        raise HTTPException(status_code=409, detail="Chat has a run in progress")
+    try:
+        run_id = await runs.start_run(
+            session=session,
+            session_factory=session_factory,
+            redis=redis,
+            graph=graph,
+            chat=chat,
+            message=message,
+        )
+    except runs.RunConflictError:
+        raise HTTPException(status_code=409, detail="Chat has a run in progress")
+    return StreamingResponse(
+        to_ui_message_sse(runs.read_events(redis, run_id)),
+        media_type="text/event-stream",
+        headers=UI_MESSAGE_STREAM_HEADERS,
     )

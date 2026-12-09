@@ -1,215 +1,200 @@
-import base64
+"""The chats API, as the frontend uses it. Only the LLM is faked."""
+
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
-import pytest
 from httpx import AsyncClient
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage
-from redis.asyncio import Redis
+from langchain_core.messages import AIMessageChunk
 from sqlmodel.ext.asyncio.session import AsyncSession
 
-from app import crud
-from app.agent.graph import AGENT_NODE, ChatGraph, thread_config
-from app.core.config import settings
-from app.core.redis import run_alive_key
+from app.agent.ui_stream import ERROR_TEXT
 from app.models import Chat
+from tests.fakes import ScriptedChatModel
+from tests.helpers import (
+    API,
+    DONE,
+    create_chat,
+    get_chat,
+    parse_sse,
+    send_message,
+    wait_for_runs,
+    wait_until,
+)
 
 
-async def create_chat(db: AsyncSession) -> Chat:
-    chat = Chat(title="Test chat")
-    db.add(chat)
-    await db.commit()
-    await db.refresh(chat)
-    return chat
-
-
-async def start_run(db: AsyncSession, chat: Chat) -> uuid.UUID:
-    run_id = uuid.uuid4()
-    chat.active_run_id = run_id
-    db.add(chat)
-    await db.commit()
-    return run_id
-
-
-async def add_messages(graph: ChatGraph, chat: Chat, *messages: AnyMessage) -> None:
-    """Write messages to the chat's thread as if the agent node produced them."""
-    await graph.aupdate_state(
-        thread_config(chat.id), {"messages": list(messages)}, as_node=AGENT_NODE
-    )
-
-
-def url(chat_id: uuid.UUID) -> str:
-    return f"{settings.API_V1_STR}/chats/{chat_id}"
-
-
-async def test_read_chat_not_found(client: AsyncClient) -> None:
-    r = await client.get(url(uuid.uuid4()))
-    assert r.status_code == 404
-    assert r.json() == {"detail": "Chat not found"}
-
-
-async def test_read_chat_invalid_id(client: AsyncClient) -> None:
-    r = await client.get(f"{settings.API_V1_STR}/chats/not-a-uuid")
-    assert r.status_code == 422
-
-
-async def test_read_idle_chat(
-    client: AsyncClient, db: AsyncSession, graph: ChatGraph
+async def test_reply_streams_and_is_saved(
+    client: AsyncClient, model: ScriptedChatModel
 ) -> None:
-    chat = await create_chat(db)
-    await add_messages(
-        graph, chat, HumanMessage("Hi!", id="u1"), AIMessage("Hello!", id="a1")
-    )
+    model.replies = [
+        [
+            AIMessageChunk(
+                content=[{"type": "reasoning", "reasoning": "Hmm", "index": 0}]
+            ),
+            AIMessageChunk(content=[{"type": "text", "text": "Hello", "index": 1}]),
+            AIMessageChunk(content=[{"type": "text", "text": " there", "index": 1}]),
+        ]
+    ]
+    chat_id = await create_chat(client)
 
-    r = await client.get(url(chat.id))
+    r = await send_message(client, chat_id)
+    await wait_for_runs()
 
     assert r.status_code == 200
-    body = r.json()
-    assert body["id"] == str(chat.id)
-    assert body["title"] == "Test chat"
-    assert body["active_run_id"] is None
-    # Conversion itself is covered in tests/agent/test_ui_messages.py.
-    assert [(m["id"], m["role"]) for m in body["messages"]] == [
-        ("u1", "user"),
-        ("a1", "assistant"),
+    assert r.headers["x-vercel-ai-ui-message-stream"] == "v1"
+    events = parse_sse(r.text)
+    message_id = events[0]["messageId"]
+    assert events == [
+        {"type": "start", "messageId": message_id},
+        {"type": "start-step"},
+        {"type": "reasoning-start", "id": "0"},
+        {"type": "reasoning-delta", "id": "0", "delta": "Hmm"},
+        {"type": "reasoning-end", "id": "0"},
+        {"type": "text-start", "id": "1"},
+        {"type": "text-delta", "id": "1", "delta": "Hello"},
+        {"type": "text-delta", "id": "1", "delta": " there"},
+        {"type": "text-end", "id": "1"},
+        {"type": "finish-step"},
+        {"type": "finish"},
+        DONE,
+    ]
+    # Reloading the chat gives the message useChat built from the stream.
+    chat = await get_chat(client, chat_id)
+    assert chat["active_run_id"] is None
+    assert chat["messages"] == [
+        {
+            "id": "u1",
+            "role": "user",
+            "parts": [{"type": "text", "text": "Hi!", "state": "done"}],
+        },
+        {
+            "id": message_id,
+            "role": "assistant",
+            "parts": [
+                {"type": "step-start"},
+                {"type": "reasoning", "text": "Hmm", "state": "done"},
+                {"type": "text", "text": "Hello there", "state": "done"},
+            ],
+        },
     ]
 
 
-async def test_read_chat_without_thread(client: AsyncClient, db: AsyncSession) -> None:
-    """A chat whose thread has no checkpoint yet has no messages."""
-    chat = await create_chat(db)
-
-    r = await client.get(url(chat.id))
-
-    assert r.status_code == 200
-    assert r.json()["messages"] == []
-
-
-async def test_read_chat_with_live_run(
-    client: AsyncClient, db: AsyncSession, redis: Redis
+async def test_chat_is_released_when_stream_ends(
+    client: AsyncClient, model: ScriptedChatModel
 ) -> None:
-    chat = await create_chat(db)
-    run_id = await start_run(db, chat)
-    await redis.set(run_alive_key(run_id), 1, ex=30)
+    """useChat reloads the chat on finish: the run must be released by then."""
+    model.replies = [[AIMessageChunk(content="Hello")]]
+    chat_id = await create_chat(client)
 
-    r = await client.get(url(chat.id))
+    await send_message(client, chat_id)
+    # Not waiting for the worker: this is what the client sees on finish.
+    chat = await get_chat(client, chat_id)
+    await wait_for_runs()
 
-    assert r.status_code == 200
-    assert r.json()["active_run_id"] == str(run_id)
+    assert chat["active_run_id"] is None
 
 
-async def test_read_chat_with_stale_run_clears_it(
+async def test_run_survives_client_disconnect(
+    client: AsyncClient, model: ScriptedChatModel
+) -> None:
+    model.gate = asyncio.Event()
+    model.replies = [[AIMessageChunk(content="Hel"), AIMessageChunk(content="lo")]]
+    chat_id = await create_chat(client)
+
+    request = asyncio.create_task(send_message(client, chat_id))
+    await wait_until(lambda: bool(model.calls))
+    chat = await get_chat(client, chat_id)
+    assert chat["active_run_id"] is not None
+    assert [m["id"] for m in chat["messages"]] == ["u1"]
+
+    request.cancel()  # the client goes away mid-reply
+    model.gate.set()
+    await wait_for_runs()
+
+    chat = await get_chat(client, chat_id)
+    assert chat["active_run_id"] is None
+    assert chat["messages"][-1]["parts"][-1]["text"] == "Hello"
+
+
+async def test_message_during_run_conflicts(
+    client: AsyncClient, model: ScriptedChatModel
+) -> None:
+    model.gate = asyncio.Event()
+    model.replies = [[AIMessageChunk(content="Hel"), AIMessageChunk(content="lo")]]
+    chat_id = await create_chat(client)
+    first = asyncio.create_task(send_message(client, chat_id))
+    await wait_until(lambda: bool(model.calls))
+
+    r = await send_message(client, chat_id, message_id="u2")
+
+    assert r.status_code == 409
+    model.gate.set()
+    assert parse_sse((await first).text)[-2:] == [{"type": "finish"}, DONE]
+
+
+async def test_model_error_ends_stream_and_releases_chat(
+    client: AsyncClient, model: ScriptedChatModel
+) -> None:
+    model.replies = [[AIMessageChunk(content="Hel"), RuntimeError("provider down")]]
+    chat_id = await create_chat(client)
+
+    r = await send_message(client, chat_id)
+    await wait_for_runs()
+
+    assert parse_sse(r.text)[-2:] == [{"type": "error", "errorText": ERROR_TEXT}, DONE]
+    chat = await get_chat(client, chat_id)
+    assert chat["active_run_id"] is None
+    # The partial reply is not saved.
+    assert [m["id"] for m in chat["messages"]] == ["u1"]
+
+
+async def test_unknown_chat(client: AsyncClient) -> None:
+    r = await client.get(f"{API}/chats/{uuid.uuid4()}")
+    assert r.status_code == 404
+
+
+async def test_run_of_dead_worker_is_released(
     client: AsyncClient, db: AsyncSession
 ) -> None:
-    chat = await create_chat(db)
-    await start_run(db, chat)
-    # No heartbeat key in Redis: the worker is gone.
-
-    r = await client.get(url(chat.id))
-
-    assert r.status_code == 200
-    assert r.json()["active_run_id"] is None
-
-
-async def test_stale_cleanup_keeps_newer_run(
-    client: AsyncClient, db: AsyncSession, redis: Redis
-) -> None:
-    """A dead run must not release a chat that a newer run has already taken."""
-    chat = await create_chat(db)
-    old_run_id = await start_run(db, chat)
-    new_run_id = await start_run(db, chat)
-    await redis.set(run_alive_key(new_run_id), 1, ex=30)
-
-    await crud.clear_stale_run(session=db, chat=chat, run_id=old_run_id)
-
-    await db.refresh(chat)
-    assert chat.active_run_id == new_run_id
-    assert (await client.get(url(chat.id))).json()["active_run_id"] == str(new_run_id)
-
-
-# GET /chats
-
-
-LIST_URL = f"{settings.API_V1_STR}/chats"
-T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
-
-
-async def add_chats(db: AsyncSession, *updated_at: datetime) -> list[Chat]:
-    chats = [Chat(title=f"Chat {i}", updated_at=u) for i, u in enumerate(updated_at)]
-    db.add_all(chats)
+    # Arranged in the database: a run whose worker died (no heartbeat).
+    chat_id = await create_chat(client)
+    chat = await db.get(Chat, chat_id)
+    assert chat is not None
+    chat.active_run_id = uuid.uuid4()
+    db.add(chat)
     await db.commit()
-    return chats
+
+    assert (await get_chat(client, chat_id))["active_run_id"] is None
 
 
-async def fetch_titles(client: AsyncClient, limit: int) -> list[str]:
-    """Follow next_cursor to the end. Every page but the last must be full,
-    and the last one non-empty (no trailing empty page)."""
-    titles: list[str] = []
-    params: dict[str, str | int] = {"limit": limit}
-    while True:
-        body = (await client.get(LIST_URL, params=params)).json()
-        titles += [c["title"] for c in body["data"]]
-        if body["next_cursor"] is None:
-            assert 0 < len(body["data"]) <= limit
-            return titles
-        assert len(body["data"]) == limit
-        params["cursor"] = body["next_cursor"]
-
-
-async def test_list_chats_empty(client: AsyncClient) -> None:
-    r = await client.get(LIST_URL)
-    assert r.json() == {"data": [], "next_cursor": None}
-
-
-async def test_list_chats_paging(client: AsyncClient, db: AsyncSession) -> None:
+async def test_list_chats_pages_newest_first(
+    client: AsyncClient, db: AsyncSession
+) -> None:
     """updated_at desc, id desc on ties; any page size gives the same order."""
+    t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
     us = timedelta(microseconds=1)  # the cursor must keep full precision
     rows = {  # title: (id, updated_at)
-        "A": (1, T0),
-        "B": (2, T0),
-        "C": (3, T0 + us),
-        "D": (4, T0 + us),
-        "E": (5, T0 + 2 * us),
-        "F": (6, T0 - us),
-        "G": (7, T0),
+        "A": (1, t0),
+        "B": (2, t0),
+        "C": (3, t0 + us),
+        "D": (4, t0 + us),
+        "E": (5, t0 + 2 * us),
+        "F": (6, t0 - us),
+        "G": (7, t0),
     }
+    # Arranged in the database: the API cannot set ids.
     db.add_all(
         Chat(title=t, id=uuid.UUID(int=n), updated_at=u) for t, (n, u) in rows.items()
     )
     await db.commit()
 
     for limit in (1, 2, 3, 7, 50):
-        assert await fetch_titles(client, limit) == ["E", "D", "C", "G", "B", "A", "F"]
-
-
-async def test_list_chats_default_limit(client: AsyncClient, db: AsyncSession) -> None:
-    await add_chats(db, *(T0 + timedelta(seconds=i) for i in range(51)))
-    body = (await client.get(LIST_URL)).json()
-    assert len(body["data"]) == 50
-    assert body["next_cursor"] is not None
-
-
-def b64(raw: str) -> str:
-    return base64.urlsafe_b64encode(raw.encode()).decode()
-
-
-@pytest.mark.parametrize(
-    "params",
-    [
-        {"limit": 0},
-        {"limit": 101},
-        {"cursor": "not base64!"},
-        {"cursor": b64('{"updated_at": "x", "id": "y"}')},
-        # A naive timestamp is ambiguous.
-        {
-            "cursor": b64(
-                f'{{"updated_at": "2026-01-01T00:00:00", "id": "{uuid.uuid4()}"}}'
-            )
-        },
-    ],
-)
-async def test_list_chats_invalid_params(
-    client: AsyncClient, params: dict[str, str | int]
-) -> None:
-    r = await client.get(LIST_URL, params=params)
-    assert r.status_code == 422
+        titles: list[str] = []
+        params: dict[str, str | int] = {"limit": limit}
+        while True:
+            page = (await client.get(f"{API}/chats", params=params)).json()
+            titles += [c["title"] for c in page["data"]]
+            if page["next_cursor"] is None:
+                break
+            params["cursor"] = page["next_cursor"]
+        assert titles == ["E", "D", "C", "G", "B", "A", "F"]

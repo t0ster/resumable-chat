@@ -3,6 +3,7 @@ import uuid
 from langchain_core.messages import AnyMessage
 from redis.asyncio import Redis
 from sqlalchemy import tuple_
+from sqlalchemy.dialects.postgresql import insert
 from sqlmodel import col, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -13,6 +14,17 @@ from app.models import Chat, ChatCursor, PrivateChatCreate, get_datetime_utc
 
 async def get_chat(*, session: AsyncSession, chat_id: uuid.UUID) -> Chat | None:
     return await session.get(Chat, chat_id)
+
+
+async def get_or_create_chat(*, session: AsyncSession, chat_id: uuid.UUID) -> Chat:
+    """The chat, created (untitled) if missing. Safe under concurrent calls."""
+    await session.exec(
+        insert(Chat).values(id=chat_id).on_conflict_do_nothing(index_elements=["id"])
+    )
+    await session.commit()
+    chat = await session.get(Chat, chat_id)
+    assert chat is not None
+    return chat
 
 
 async def create_chat(*, session: AsyncSession, chat_in: PrivateChatCreate) -> Chat:
@@ -57,18 +69,42 @@ async def get_chat_messages(
     return messages
 
 
-async def clear_stale_run(
-    *, session: AsyncSession, chat: Chat, run_id: uuid.UUID
+async def claim_run(*, session: AsyncSession, chat: Chat, run_id: uuid.UUID) -> bool:
+    """Make run_id the chat's active run, unless another run holds it.
+
+    Also bumps updated_at: a chat with a new message moves to the top of the
+    list.
+    """
+    # Conditional, so of two concurrent requests only one wins.
+    result = await session.exec(
+        update(Chat)
+        .where(col(Chat.id) == chat.id, col(Chat.active_run_id).is_(None))
+        .values(active_run_id=run_id, updated_at=get_datetime_utc())
+    )
+    await session.commit()
+    await session.refresh(chat)
+    return result.rowcount == 1
+
+
+async def release_run(
+    *, session: AsyncSession, chat_id: uuid.UUID, run_id: uuid.UUID
 ) -> None:
-    """Release a chat whose run's worker died."""
+    """Clear the chat's active run, if it is still run_id."""
     # Conditional: only clear if this run is still the active one, so a run
     # started in the meantime is never released by mistake.
     await session.exec(
         update(Chat)
-        .where(col(Chat.id) == chat.id, col(Chat.active_run_id) == run_id)
+        .where(col(Chat.id) == chat_id, col(Chat.active_run_id) == run_id)
         .values(active_run_id=None, updated_at=get_datetime_utc())
     )
     await session.commit()
+
+
+async def clear_stale_run(
+    *, session: AsyncSession, chat: Chat, run_id: uuid.UUID
+) -> None:
+    """Release a chat whose run's worker died."""
+    await release_run(session=session, chat_id=chat.id, run_id=run_id)
     await session.refresh(chat)
 
 

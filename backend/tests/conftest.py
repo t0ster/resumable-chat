@@ -15,9 +15,10 @@ from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.agent.graph import ChatGraph, build_graph
-from app.api.deps import get_db, get_graph, get_redis
+from app.api.deps import get_db, get_graph, get_redis, get_session_factory
 from app.core.config import settings
 from app.main import app
+from tests.fakes import ScriptedChatModel
 
 # Real Postgres and Redis (dev-infra: `devenv up`), with their own database
 # and Redis DB index so tests never touch the dev server's data.
@@ -85,10 +86,19 @@ async def redis() -> AsyncGenerator[Redis, None]:
 
 
 @pytest.fixture
-async def graph(db: AsyncSession) -> AsyncGenerator[ChatGraph, None]:  # noqa: ARG001
+def model() -> ScriptedChatModel:
+    """The graph's LLM: set `replies` (and `gate`) before sending a message."""
+    return ScriptedChatModel(replies=[])
+
+
+@pytest.fixture
+async def graph(
+    db: AsyncSession,  # noqa: ARG001
+    model: ScriptedChatModel,
+) -> AsyncGenerator[ChatGraph, None]:
     # Depends on db so its tables are truncated first.
     async with AsyncPostgresSaver.from_conn_string(PSYCOPG_URI) as checkpointer:
-        yield build_graph(checkpointer)
+        yield build_graph(checkpointer, model)
 
 
 @pytest.fixture
@@ -96,6 +106,10 @@ async def client(
     db: AsyncSession, redis: Redis, graph: ChatGraph
 ) -> AsyncGenerator[AsyncClient, None]:
     app.dependency_overrides[get_db] = lambda: db
+    # Run workers open their own sessions, on the test database.
+    app.dependency_overrides[get_session_factory] = lambda: (
+        lambda: AsyncSession(db.bind, expire_on_commit=False)
+    )
     app.dependency_overrides[get_redis] = lambda: redis
     app.dependency_overrides[get_graph] = lambda: graph
     # ASGITransport skips the lifespan, which would open the app's own

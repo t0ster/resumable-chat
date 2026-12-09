@@ -1,6 +1,6 @@
 from typing import Annotated, Any, Literal, cast
 
-from pydantic import AnyUrl, BeforeValidator, PostgresDsn, computed_field
+from pydantic import AnyUrl, BeforeValidator, PostgresDsn, SecretStr, computed_field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -63,8 +63,16 @@ class Settings(BaseSettings):
             "postgresql+psycopg://", "postgresql://", 1
         )
 
-    # init_chat_model id, "provider:model"
+    # init_chat_model id, "provider:model"; "echo" = fake model for e2e tests
+    # (app/agent/echo_model.py)
     LLM_MODEL: str = "anthropic:claude-sonnet-5-5"
+    # Optional gateway (OpenAI- or Anthropic-compatible); unset = provider default
+    # endpoint and the provider's own key env var (e.g. ANTHROPIC_API_KEY).
+    LLM_BASE_URL: str | None = None
+    LLM_API_KEY: SecretStr | None = None
+    # Extra init_chat_model kwargs, JSON in the env, e.g.
+    # {"use_responses_api": true, "store": false}
+    LLM_MODEL_KWARGS: dict[str, Any] = {}
 
     REDIS_URL: str = "redis://localhost:6379/0"
     # A worker renews run:{id}:alive while generating; if the key expires,
@@ -72,6 +80,9 @@ class Settings(BaseSettings):
     RUN_HEARTBEAT_TTL_SECONDS: int = 30
     # How long a finished run's event stream stays in Redis for late joiners.
     RUN_STREAM_TTL_SECONDS: int = 600
+    # Upper bound on a run's Redis keys while it runs, in case the worker dies
+    # before setting RUN_STREAM_TTL_SECONDS.
+    RUN_SAFETY_TTL_SECONDS: int = 86400
 
 
 settings = Settings()

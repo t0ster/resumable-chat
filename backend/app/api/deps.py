@@ -1,4 +1,4 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from typing import Annotated, cast
 
 from fastapi import Depends, Request
@@ -15,6 +15,14 @@ async def get_db() -> AsyncGenerator[AsyncSession, None]:
         yield session
 
 
+SessionFactory = Callable[[], AsyncSession]
+
+
+def get_session_factory() -> SessionFactory:
+    """For work that outlives the request (run workers)."""
+    return lambda: AsyncSession(engine, expire_on_commit=False)
+
+
 def get_redis() -> Redis:
     return redis_client
 
@@ -27,3 +35,4 @@ def get_graph(request: Request) -> ChatGraph:
 SessionDep = Annotated[AsyncSession, Depends(get_db)]
 RedisDep = Annotated[Redis, Depends(get_redis)]
 GraphDep = Annotated[ChatGraph, Depends(get_graph)]
+SessionFactoryDep = Annotated[SessionFactory, Depends(get_session_factory)]

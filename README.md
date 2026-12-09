@@ -8,21 +8,20 @@ client can disconnect and rejoin the stream. Layout follows
 
 - LangGraph (`StateGraph(MessagesState)`) with the Postgres checkpointer: a chat
   is a LangGraph thread (`thread_id` = chat id) and its messages are the
-  thread's state. The model comes from `init_chat_model(LLM_MODEL)`.
+  thread's state. The model comes from `init_chat_model(LLM_MODEL)` (`echo`: the e2e fake model).
 - FastAPI + SQLModel on Postgres: chats (title, `active_run_id`). There is no
   runs table: `active_run_id` is the only durable run state.
 - Redis: everything else about a run, keyed by run id:
 
   | Key | Holds | Lifetime |
   | - | - | - |
-  | `run:{id}` | hash: `chat_id`, `assistant_message_id` | safety TTL at start, `RUN_STREAM_TTL_SECONDS` after finish |
-  | `run:{id}:events` | Redis Stream of UI stream parts | same as `run:{id}` |
-  | `run:{id}:alive` | heartbeat, renewed by the worker | `RUN_HEARTBEAT_TTL_SECONDS` |
-  | `run:{id}:cancel` | cancel request | short |
+  | `run:{id}` | hash: `chat_id`, `assistant_message_id` (set with the first token) | `RUN_SAFETY_TTL_SECONDS` at start, `RUN_STREAM_TTL_SECONDS` after finish |
+  | `run:{id}:events` | Redis Stream of the run's events (`event`, `data`), ending with `end` | same as `run:{id}` |
+  | `run:{id}:alive` | heartbeat, renewed every second by the worker | `RUN_HEARTBEAT_TTL_SECONDS` |
+  | `run:{id}:cancel` | cancel request, checked by the worker every second | deleted when the run ends |
 
   Joining a run reads `run:{id}`: missing means expired or unknown (404, the
-  client refetches the chat); its `chat_id` must match the URL. Only the
-  heartbeat is used so far.
+  client refetches the chat); its `chat_id` must match the URL.
 
 ## Run locally
 
@@ -44,7 +43,7 @@ Docs: http://localhost:8000/docs
 | GET | `/api/v1/chats` | done |
 | GET | `/api/v1/chats/{chat_id}` | done |
 | POST | `/api/v1/private/chats` | done, `ENVIRONMENT=local` only (e2e test data) |
-| POST | `/api/v1/chats/{chat_id}/runs/stream` | todo |
+| POST | `/api/v1/chats/{chat_id}/runs/stream` | done |
 | GET | `/api/v1/chats/{chat_id}/runs/{run_id}/stream` | todo |
 | POST | `/api/v1/chats/{chat_id}/runs/{run_id}/cancel` | todo |
 
@@ -90,6 +89,52 @@ Docs: http://localhost:8000/docs
 - If a run is marked active but its heartbeat key (`run:{id}:alive`) has
   expired, the worker died. The endpoint clears
   `active_run_id` (only if that run is still the active one) and returns `null`.
+
+### `POST /api/v1/chats/{chat_id}/runs/stream`
+
+Body: what useChat's default transport sends (`{id, messages, trigger,
+messageId}`); only the last message is used and must be a user message with
+text parts (422 otherwise). The rest of the history is already in the thread.
+A chat that does not exist yet is created (untitled), like the LangGraph
+Agent Server's `if_not_exists: "create"`. 409 if the chat has a live run.
+
+Response: AI SDK UI message stream (SSE, `x-vercel-ai-ui-message-stream:
+v1`), what useChat reads. Redis stores the run's events in the LangGraph
+Agent Server's `messages-tuple` format instead:
+
+```text
+event: metadata
+data: {"run_id": "…"}
+
+event: messages
+data: [{"type": "AIMessageChunk", "content": "Hel", "id": "lc_run--…", …}, {"langgraph_node": "agent", …}]
+
+event: error            (only if the run failed)
+data: {"error": "RunError", "message": "An error occurred."}
+
+event: end
+data: null
+```
+
+- Each reader converts those events from the start (`app/agent/ui_stream.py`):
+  `start` (with `messageId`, the first AI message's id, the same as
+  `to_ui_messages` gives the saved turn), a step per AI message, `text-*` /
+  `reasoning-*` per content block, tool calls as `dynamic` tool parts, then
+  `finish` and `[DONE]`. A failed run ends with `{"type": "error",
+  "errorText": "An error occurred."}` and `[DONE]`, no `finish`.
+- The run is an `asyncio` task in the API process (`app/agent/runs.py`). It
+  claims the chat (`active_run_id` set only if empty, `updated_at` bumped),
+  appends the user message to the thread (keeping its UIMessage id) and
+  streams the graph with `stream_mode="messages"`.
+- Every event goes to `run:{id}:events`; the response only tails that stream.
+  A client disconnect stops the reader, never the run.
+- A failed or cancelled run does not save the partial reply: the thread
+  keeps only the user message. A cancelled run ends with `end` alone, so its UI stream ends with `finish`
+  like a finished one (no `abort`). Then
+  `active_run_id` is cleared (only if still this run) and the Redis keys get
+  `RUN_STREAM_TTL_SECONDS`.
+- A process that dies mid-run leaves the chat to the stale-run check of
+  `GET /chats/{chat_id}`.
 
 ## Tests
 

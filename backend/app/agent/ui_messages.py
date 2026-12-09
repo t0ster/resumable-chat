@@ -45,6 +45,25 @@ def to_ui_messages(messages: Sequence[BaseMessage]) -> list[UIMessage]:
     return result
 
 
+def to_human_message(message: UIMessage) -> HumanMessage:
+    """A user UIMessage as a LangChain message with the same id.
+
+    Only text parts are supported; ValueError otherwise.
+    """
+    if message.role != "user":
+        raise ValueError("Expected a user message")
+    texts: list[str] = []
+    for part in message.parts:
+        if part.get("type") != "text" or not isinstance(part.get("text"), str):
+            raise ValueError("Only text parts are supported")
+        texts.append(part["text"])
+    if not "".join(texts).strip():
+        raise ValueError("Message is empty")
+    return HumanMessage(
+        [{"type": "text", "text": text} for text in texts], id=message.id
+    )
+
+
 def _id(message: BaseMessage) -> str:
     # LangChain assigns ids on creation; this only narrows the type.
     if not message.id:
