@@ -95,7 +95,7 @@ Docs: http://localhost:8000/docs
 
 ```bash
 cd backend
-uv run bash scripts/test.sh   # SQLite + fakeredis + in-memory checkpointer, no services needed
+uv run bash scripts/test.sh   # needs dev-infra Postgres + Redis (`devenv up`); uses <POSTGRES_DB>_test and Redis DB 14
 uv run bash scripts/lint.sh
 ```
 

@@ -2,7 +2,8 @@ import uuid
 
 from langchain_core.messages import AnyMessage
 from redis.asyncio import Redis
-from sqlmodel import col, or_, select, update
+from sqlalchemy import tuple_
+from sqlmodel import col, select, update
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.agent.graph import ChatGraph, thread_config
@@ -33,14 +34,11 @@ async def list_chats(
     """
     query = select(Chat).order_by(col(Chat.updated_at).desc(), col(Chat.id).desc())
     if cursor is not None:
-        # Rows strictly after the cursor. Expanded rather than a row-value
-        # comparison, which SQLite (tests) and the index both handle.
+        # Rows strictly after the cursor: a row-value comparison, which
+        # Postgres answers from the (updated_at, id) index.
         query = query.where(
-            or_(
-                col(Chat.updated_at) < cursor.updated_at,
-                (col(Chat.updated_at) == cursor.updated_at)
-                & (col(Chat.id) < cursor.id),
-            )
+            tuple_(col(Chat.updated_at), col(Chat.id))
+            < tuple_(cursor.updated_at, cursor.id)
         )
     # One extra row tells whether another page follows.
     chats = list((await session.exec(query.limit(limit + 1))).all())

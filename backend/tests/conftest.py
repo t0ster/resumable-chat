@@ -1,40 +1,94 @@
 from collections.abc import AsyncGenerator
+from urllib.parse import urlsplit, urlunsplit
 
+import psycopg
 import pytest
-from fakeredis import FakeAsyncRedis
 from httpx import ASGITransport, AsyncClient
-from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.postgres import PostgresSaver
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg import sql
 from redis.asyncio import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
+from sqlalchemy import create_engine, text
 from sqlalchemy.ext.asyncio import create_async_engine
-from sqlalchemy.pool import StaticPool
 from sqlmodel import SQLModel
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.agent.graph import ChatGraph, build_graph
 from app.api.deps import get_db, get_graph, get_redis
+from app.core.config import settings
 from app.main import app
+
+# Real Postgres and Redis (dev-infra: `devenv up`), with their own database
+# and Redis DB index so tests never touch the dev server's data.
+TEST_DB = f"{settings.POSTGRES_DB}_test"
+TEST_REDIS_DB = 14
+
+
+def _with_db(uri: str, db: str) -> str:
+    return urlunsplit(urlsplit(uri)._replace(path=f"/{db}"))
+
+
+SQLALCHEMY_URI = _with_db(str(settings.SQLALCHEMY_DATABASE_URI), TEST_DB)
+PSYCOPG_URI = _with_db(settings.PSYCOPG_URI, TEST_DB)
+REDIS_URL = _with_db(settings.REDIS_URL, str(TEST_REDIS_DB))
+assert urlsplit(settings.REDIS_URL).path != f"/{TEST_REDIS_DB}", (
+    "tests would flush the dev Redis DB: change TEST_REDIS_DB"
+)
+
+# Every table the app and the checkpointer write to, emptied before each test.
+# checkpoint_migrations is left alone: it records that setup() ran.
+TABLES = ["chat", "checkpoints", "checkpoint_blobs", "checkpoint_writes"]
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _schema() -> None:
+    """Create the test database and its tables once per run."""
+    try:
+        with psycopg.connect(settings.PSYCOPG_URI, autocommit=True) as conn:
+            exists = conn.execute(
+                "SELECT 1 FROM pg_database WHERE datname = %s", (TEST_DB,)
+            ).fetchone()
+            if not exists:
+                conn.execute(
+                    sql.SQL("CREATE DATABASE {}").format(sql.Identifier(TEST_DB))
+                )
+    except psycopg.OperationalError as e:
+        pytest.exit(f"Postgres unreachable, start it with `devenv up`: {e}")
+
+    engine = create_engine(SQLALCHEMY_URI)
+    SQLModel.metadata.create_all(engine)
+    engine.dispose()
+    with PostgresSaver.from_conn_string(PSYCOPG_URI) as checkpointer:
+        checkpointer.setup()
 
 
 @pytest.fixture
 async def db() -> AsyncGenerator[AsyncSession, None]:
-    # In-memory SQLite, so the tests need neither Postgres nor Redis running.
-    engine = create_async_engine("sqlite+aiosqlite://", poolclass=StaticPool)
+    engine = create_async_engine(SQLALCHEMY_URI)
     async with engine.begin() as conn:
-        await conn.run_sync(SQLModel.metadata.create_all)
+        await conn.execute(text(f"TRUNCATE {', '.join(TABLES)}"))
     async with AsyncSession(engine, expire_on_commit=False) as session:
         yield session
     await engine.dispose()
 
 
 @pytest.fixture
-def redis() -> Redis:
-    return FakeAsyncRedis(decode_responses=True)
+async def redis() -> AsyncGenerator[Redis, None]:
+    client = Redis.from_url(REDIS_URL, decode_responses=True)
+    try:
+        await client.flushdb()
+    except RedisConnectionError as e:
+        pytest.exit(f"Redis unreachable, start it with `devenv up redis`: {e}")
+    yield client
+    await client.aclose()
 
 
 @pytest.fixture
-def graph() -> ChatGraph:
-    # In-memory checkpointer in place of Postgres.
-    return build_graph(InMemorySaver())
+async def graph(db: AsyncSession) -> AsyncGenerator[ChatGraph, None]:  # noqa: ARG001
+    # Depends on db so its tables are truncated first.
+    async with AsyncPostgresSaver.from_conn_string(PSYCOPG_URI) as checkpointer:
+        yield build_graph(checkpointer)
 
 
 @pytest.fixture
@@ -44,7 +98,8 @@ async def client(
     app.dependency_overrides[get_db] = lambda: db
     app.dependency_overrides[get_redis] = lambda: redis
     app.dependency_overrides[get_graph] = lambda: graph
-    # ASGITransport skips the lifespan, which would open the Postgres pool.
+    # ASGITransport skips the lifespan, which would open the app's own
+    # Postgres pool and Redis client on the dev database.
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as c:

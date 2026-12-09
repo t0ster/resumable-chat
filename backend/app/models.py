@@ -76,11 +76,7 @@ class ChatCursor(BaseModel):
 
     @classmethod
     def after(cls, chat: Chat) -> "ChatCursor":
-        updated_at = chat.updated_at
-        # SQLite drops the timezone; stored values are UTC.
-        if updated_at.tzinfo is None:
-            updated_at = updated_at.replace(tzinfo=timezone.utc)
-        return cls(updated_at=updated_at, id=chat.id)
+        return cls(updated_at=chat.updated_at, id=chat.id)
 
     def encode(self) -> str:
         raw = self.model_dump_json().encode()
