@@ -149,6 +149,12 @@ uv run bash scripts/lint.sh
 Playwright, in `frontend/tests/`. Tests create their data through the
 backend's dev-only `POST /api/v1/private/chats` (mounted when
 `ENVIRONMENT=local`), never the database, so they run against any stack.
+Both e2e backends run a fake model, `LLM_MODEL=echo`
+(`backend/app/agent/echo_model.py`), so sending (`tests/chat-send.spec.ts`)
+goes through the whole stack without a key. It streams `Echo: <message>` word
+by word; in the message, `[think]` streams a reasoning block first and
+`[fail-once]` fails the first try of that message (Retry then succeeds).
+Tool calls are covered only by the backend unit tests.
 `PLAYWRIGHT_BASE_URL` picks the mode:
 
 - **Unset: local infra** (Postgres/Redis already running, credentials from the

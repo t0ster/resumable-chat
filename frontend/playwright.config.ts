@@ -34,6 +34,8 @@ export default defineConfig({
             POSTGRES_DB: process.env.E2E_POSTGRES_DB ?? "resumable_chat_e2e",
             REDIS_URL: process.env.E2E_REDIS_URL ?? "redis://localhost:6379/14",
             PORT: String(backendPort),
+            // Fake model (backend/app/agent/echo_model.py): no key needed.
+            LLM_MODEL: "echo",
           },
           url: `http://localhost:${backendPort}/api/v1/utils/health-check/`,
           reuseExistingServer: false,
