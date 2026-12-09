@@ -3,5 +3,6 @@ set -e
 set -x
 
 mypy app
+basedpyright app tests
 ruff check app tests
 ruff format app tests --check

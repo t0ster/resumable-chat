@@ -27,6 +27,7 @@ dev = [
     "coverage<8.0.0,>=7.4.3",
     "pytest-asyncio>=1.0",
     "aiosqlite>=0.20",
+    "basedpyright>=1.40.2",
 ]
 
 [build-system]
@@ -59,3 +60,9 @@ source = ["app"]
 [tool.coverage.report]
 show_missing = true
 sort = "-Cover"
+
+[tool.basedpyright]
+typeCheckingMode = "strict"
+# langgraph and redis ship partial inline types, no stubs.
+reportMissingTypeStubs = false
+reportUnknownMemberType = false
