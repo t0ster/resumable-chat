@@ -1,23 +1,23 @@
 import uuid
 
+from langchain_core.messages import AnyMessage
 from redis import Redis
-from sqlmodel import Session, col, select, update
+from sqlmodel import Session, col, update
 
+from app.agent.graph import ChatGraph, thread_config
 from app.core.redis import run_alive_key
-from app.models import Chat, ChatMessage, Run, RunStatus, get_datetime_utc
+from app.models import Chat, Run, RunStatus, get_datetime_utc
 
 
 def get_chat(*, session: Session, chat_id: uuid.UUID) -> Chat | None:
     return session.get(Chat, chat_id)
 
 
-def list_chat_messages(*, session: Session, chat_id: uuid.UUID) -> list[ChatMessage]:
-    statement = (
-        select(ChatMessage)
-        .where(ChatMessage.chat_id == chat_id)
-        .order_by(col(ChatMessage.created_at), col(ChatMessage.id))
-    )
-    return list(session.exec(statement).all())
+def get_chat_messages(*, graph: ChatGraph, chat_id: uuid.UUID) -> list[AnyMessage]:
+    """Messages in the latest checkpoint of the chat's thread ([] if it has none)."""
+    snapshot = graph.get_state(thread_config(chat_id))
+    messages: list[AnyMessage] = snapshot.values.get("messages", [])
+    return messages
 
 
 def is_run_alive(*, redis: Redis, run_id: uuid.UUID) -> bool:

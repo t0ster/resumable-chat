@@ -53,6 +53,17 @@ class Settings(BaseSettings):
             path=self.POSTGRES_DB,
         )
 
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def PSYCOPG_URI(self) -> str:
+        """Plain libpq URI for psycopg (the LangGraph checkpointer)."""
+        return str(self.SQLALCHEMY_DATABASE_URI).replace(
+            "postgresql+psycopg://", "postgresql://", 1
+        )
+
+    # init_chat_model id, "provider:model"
+    LLM_MODEL: str = "anthropic:claude-sonnet-5-5"
+
     REDIS_URL: str = "redis://localhost:6379/0"
     # A worker renews run:{id}:alive while generating; if the key expires,
     # the run is treated as crashed.

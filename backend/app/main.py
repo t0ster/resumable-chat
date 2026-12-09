@@ -1,7 +1,14 @@
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.routing import APIRoute
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from psycopg.rows import dict_row
+from psycopg_pool import AsyncConnectionPool
 from starlette.middleware.cors import CORSMiddleware
 
+from app.agent.graph import build_graph
 from app.api.main import api_router
 from app.core.config import settings
 
@@ -10,7 +17,20 @@ def custom_generate_unique_id(route: APIRoute) -> str:
     return f"{route.tags[0]}-{route.name}"
 
 
+@asynccontextmanager
+async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    # Checkpoint tables are created by scripts/prestart.sh (checkpointer.setup()).
+    async with AsyncConnectionPool(
+        settings.PSYCOPG_URI,
+        kwargs={"autocommit": True, "prepare_threshold": 0, "row_factory": dict_row},
+        open=False,
+    ) as pool:
+        app.state.graph = build_graph(AsyncPostgresSaver(pool))  # type: ignore[arg-type]
+        yield
+
+
 app = FastAPI(
+    lifespan=lifespan,
     title=settings.PROJECT_NAME,
     openapi_url=f"{settings.API_V1_STR}/openapi.json",
     generate_unique_id_function=custom_generate_unique_id,

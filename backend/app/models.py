@@ -1,20 +1,15 @@
 import uuid
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any
 
-from sqlalchemy import JSON, Column, DateTime
+from sqlalchemy import DateTime
 from sqlmodel import Field, Relationship, SQLModel
+
+from app.agent.ui_messages import UIMessage
 
 
 def get_datetime_utc() -> datetime:
     return datetime.now(timezone.utc)
-
-
-class MessageRole(str, Enum):
-    system = "system"
-    user = "user"
-    assistant = "assistant"
 
 
 class RunStatus(str, Enum):
@@ -32,6 +27,7 @@ class ChatBase(SQLModel):
 
 
 class Chat(ChatBase, table=True):
+    # Also the LangGraph thread_id: the chat's messages live in the checkpointer.
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
     # Set while a run is generating. Cleared by the worker when it finishes,
     # or by GET /chats/{id} when the worker's heartbeat is gone.
@@ -44,40 +40,7 @@ class Chat(ChatBase, table=True):
         default_factory=get_datetime_utc,
         sa_type=DateTime(timezone=True),
     )
-    messages: list["ChatMessage"] = Relationship(
-        back_populates="chat", cascade_delete=True
-    )
     runs: list["Run"] = Relationship(back_populates="chat", cascade_delete=True)
-
-
-# ---------- Messages (stored in AI SDK UIMessage shape) ----------
-
-
-class ChatMessage(SQLModel, table=True):
-    __tablename__ = "chat_message"
-
-    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
-    chat_id: uuid.UUID = Field(
-        foreign_key="chat.id", nullable=False, ondelete="CASCADE", index=True
-    )
-    role: MessageRole
-    # UIMessage parts, e.g. [{"type": "text", "text": "..."}]
-    parts: list[dict[str, Any]] = Field(
-        default_factory=list, sa_column=Column(JSON, nullable=False)
-    )
-    created_at: datetime = Field(
-        default_factory=get_datetime_utc,
-        sa_type=DateTime(timezone=True),
-        index=True,
-    )
-    chat: Chat | None = Relationship(back_populates="messages")
-
-
-class ChatMessagePublic(SQLModel):
-    id: uuid.UUID
-    role: MessageRole
-    parts: list[dict[str, Any]]
-    created_at: datetime
 
 
 # ---------- Runs ----------
@@ -111,7 +74,8 @@ class ChatDetailPublic(ChatBase):
     id: uuid.UUID
     created_at: datetime
     updated_at: datetime
-    messages: list[ChatMessagePublic]
+    # Completed messages from the chat's LangGraph thread, as AI SDK UIMessages.
+    messages: list[UIMessage]
     # Non-null means a run is in progress: join
     # GET /chats/{id}/runs/{active_run_id}/stream to follow it.
     active_run_id: uuid.UUID | None

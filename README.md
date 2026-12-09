@@ -6,7 +6,10 @@ client can disconnect and rejoin the stream. Layout follows
 
 ## Stack
 
-- FastAPI + SQLModel on Postgres: chats, messages and runs
+- LangGraph (`StateGraph(MessagesState)`) with the Postgres checkpointer: a chat
+  is a LangGraph thread (`thread_id` = chat id) and its messages are the
+  thread's state. The model comes from `init_chat_model(LLM_MODEL)`.
+- FastAPI + SQLModel on Postgres: chats (title, `active_run_id`) and runs
 - Redis: run heartbeats now; Redis Streams for run events next
 
 ## Run locally
@@ -16,7 +19,7 @@ cp .env.example .env          # already done once
 docker compose up -d          # Postgres + Redis
 cd backend
 uv sync
-uv run bash scripts/prestart.sh   # creates tables, seeds a demo chat, logs its id
+uv run bash scripts/prestart.sh   # creates app + checkpoint tables, seeds a demo chat, logs its id
 uv run fastapi dev app/main.py
 ```
 
@@ -40,13 +43,18 @@ Docs: http://localhost:8000/docs
   "created_at": "…",
   "updated_at": "…",
   "messages": [
-    {"id": "…", "role": "user", "parts": [{"type": "text", "text": "Hi!"}], "created_at": "…"}
+    {"id": "lc_…", "role": "user", "parts": [{"type": "text", "text": "Hi!", "state": "done"}]},
+    {"id": "lc_…", "role": "assistant", "parts": [{"type": "step-start"}, {"type": "text", "text": "Hello! How can I help?", "state": "done"}]}
   ],
   "active_run_id": null
 }
 ```
 
-- `messages` holds only completed messages, in AI SDK `UIMessage` shape.
+- `messages` is the thread's latest checkpoint, converted from LangChain
+  messages to AI SDK `UIMessage`s (`app/agent/ui_messages.py`). An assistant
+  turn (AI → tool results → AI) becomes one `UIMessage` with the first AI
+  message's id; tool calls become `dynamic-tool` parts with their results.
+  During a run it includes the new user message but not the reply in progress.
 - `active_run_id` set means a run is generating: join its stream.
 - If a run is marked active but its heartbeat key (`run:{id}:alive`) has
   expired, the worker died. The endpoint marks the run `error`, clears
@@ -56,7 +64,7 @@ Docs: http://localhost:8000/docs
 
 ```bash
 cd backend
-uv run bash scripts/test.sh   # SQLite + fakeredis, no services needed
+uv run bash scripts/test.sh   # SQLite + fakeredis + in-memory checkpointer, no services needed
 uv run bash scripts/lint.sh
 ```
 
