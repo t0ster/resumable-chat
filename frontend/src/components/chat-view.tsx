@@ -1,0 +1,340 @@
+import { ClientOnly } from "@tanstack/react-router"
+import { useState } from "react"
+import { useChat } from "@ai-sdk/react"
+import type { Chat as UIChat } from "@ai-sdk/react"
+import { isDynamicToolUIPart, isReasoningUIPart, isTextUIPart } from "ai"
+import type { DynamicToolUIPart, ReasoningUIPart, UIMessage } from "ai"
+import { Streamdown } from "streamdown"
+import {
+  ArrowUpIcon,
+  BrainIcon,
+  CircleAlertIcon,
+  WrenchIcon,
+} from "lucide-react"
+import type { Chat } from "@/lib/chats"
+import { Bubble, BubbleContent } from "@/components/ui/bubble"
+import { Button } from "@/components/ui/button"
+import { CodeBlock, CodeBlockContent } from "@/components/ui/code-block"
+import { Empty, EmptyHeader, EmptyTitle } from "@/components/ui/empty"
+import {
+  InputGroup,
+  InputGroupAddon,
+  InputGroupButton,
+  InputGroupTextarea,
+} from "@/components/ui/input-group"
+import { Message, MessageContent } from "@/components/ui/message"
+import {
+  MessageScroller,
+  MessageScrollerButton,
+  MessageScrollerContent,
+  MessageScrollerItem,
+  MessageScrollerProvider,
+  MessageScrollerViewport,
+} from "@/components/ui/message-scroller"
+import { SidebarTrigger } from "@/components/ui/sidebar"
+import { Skeleton } from "@/components/ui/skeleton"
+import {
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@/components/ui/trace"
+
+/**
+ * Messages and composer for one chat. `otherRun`: a run this tab did not
+ * start is generating a reply (shown as pending; sending is disabled).
+ */
+export function ChatView({
+  chat,
+  data,
+  title,
+  otherRun = false,
+}: {
+  chat: UIChat<UIMessage>
+  data?: Chat
+  title?: string
+  otherRun?: boolean
+}) {
+  const { messages, sendMessage, regenerate, status, error } = useChat({
+    chat,
+  })
+  const busy = status === "submitted" || status === "streaming"
+
+  return (
+    <ChatLayout
+      chat={data}
+      title={title}
+      composer={
+        <Composer
+          disabled={busy || otherRun}
+          onSend={(text) => void sendMessage({ text })}
+        />
+      }
+    >
+      <MessageScrollerProvider autoScroll>
+        <MessageScroller className="min-h-0 flex-1">
+          <MessageScrollerViewport>
+            <MessageScrollerContent className="mx-auto w-full max-w-3xl p-4">
+              {messages.length === 0 && (
+                <Empty>
+                  <EmptyHeader>
+                    <EmptyTitle>No messages yet</EmptyTitle>
+                  </EmptyHeader>
+                </Empty>
+              )}
+              {messages.map((message) => (
+                <MessageScrollerItem
+                  key={message.id}
+                  messageId={message.id}
+                  scrollAnchor={message.role === "user"}
+                >
+                  <ChatMessage message={message} />
+                </MessageScrollerItem>
+              ))}
+              {(status === "submitted" || otherRun) && (
+                <MessageScrollerItem messageId="pending-reply">
+                  <TraceLine status="running">
+                    <TraceTitle>Generating a reply</TraceTitle>
+                  </TraceLine>
+                </MessageScrollerItem>
+              )}
+              {status === "error" && (
+                <MessageScrollerItem messageId="reply-error">
+                  <ReplyError
+                    message={error?.message}
+                    onRetry={() => void regenerate()}
+                  />
+                </MessageScrollerItem>
+              )}
+            </MessageScrollerContent>
+          </MessageScrollerViewport>
+          <MessageScrollerButton />
+        </MessageScroller>
+      </MessageScrollerProvider>
+    </ChatLayout>
+  )
+}
+
+export function ChatLayout({
+  chat,
+  title,
+  composer = <Composer disabled />,
+  children,
+}: {
+  chat?: Chat
+  /** Shown when there is no `chat` (a new chat); else a skeleton. */
+  title?: string
+  composer?: React.ReactNode
+  children: React.ReactNode
+}) {
+  return (
+    <div className="flex h-svh flex-col">
+      {/* Trigger pinned left; a same-width spacer on the right keeps the
+          title column centred like the messages below. */}
+      <header className="flex items-center gap-2 border-b px-2">
+        <SidebarTrigger className="shrink-0" />
+        <div className="mx-auto w-full max-w-3xl min-w-0 px-2 py-4">
+          <div className="min-w-0">
+            <h1 className="truncate font-medium">
+              {chat
+                ? (chat.title ?? "Untitled chat")
+                : (title ?? <Skeleton className="h-5 w-48" />)}
+            </h1>
+            {chat && (
+              <p className="text-xs text-muted-foreground">
+                Updated{" "}
+                {/* Locale/timezone differ between server and browser. */}
+                <ClientOnly>
+                  <time dateTime={chat.updated_at}>
+                    {new Date(chat.updated_at).toLocaleString()}
+                  </time>
+                </ClientOnly>
+              </p>
+            )}
+          </div>
+        </div>
+        <div aria-hidden className="size-7 shrink-0" />
+      </header>
+      {children}
+      {composer}
+    </div>
+  )
+}
+
+/** Message input: Enter sends, Shift+Enter adds a line. */
+function Composer({
+  disabled = false,
+  onSend,
+}: {
+  disabled?: boolean
+  onSend?: (text: string) => void
+}) {
+  const [text, setText] = useState("")
+  const canSend = !disabled && onSend !== undefined && text.trim() !== ""
+
+  function send() {
+    if (!canSend) return
+    onSend(text.trim())
+    setText("")
+  }
+
+  return (
+    <form
+      className="mx-auto w-full max-w-3xl p-4"
+      onSubmit={(e) => {
+        e.preventDefault()
+        send()
+      }}
+    >
+      <InputGroup>
+        <InputGroupTextarea
+          aria-label="Message"
+          placeholder="Send a message"
+          value={text}
+          disabled={onSend === undefined}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (
+              e.key === "Enter" &&
+              !e.shiftKey &&
+              !e.nativeEvent.isComposing
+            ) {
+              e.preventDefault()
+              send()
+            }
+          }}
+        />
+        <InputGroupAddon align="block-end">
+          <InputGroupButton
+            type="submit"
+            variant="default"
+            size="icon-sm"
+            className="ml-auto rounded-full"
+            disabled={!canSend}
+            aria-label="Send"
+          >
+            <ArrowUpIcon />
+          </InputGroupButton>
+        </InputGroupAddon>
+      </InputGroup>
+    </form>
+  )
+}
+
+function ReplyError({
+  message,
+  onRetry,
+}: {
+  message?: string
+  onRetry: () => void
+}) {
+  return (
+    <div className="flex items-center gap-2 text-sm text-destructive">
+      <CircleAlertIcon className="size-4 shrink-0" />
+      <span className="min-w-0 flex-1">
+        {message || "The reply could not be generated."}
+      </span>
+      <Button variant="outline" size="sm" onClick={onRetry}>
+        Retry
+      </Button>
+    </div>
+  )
+}
+
+function ChatMessage({ message }: { message: UIMessage }) {
+  if (message.role === "user") {
+    return (
+      <Message align="end">
+        <MessageContent>
+          {message.parts.filter(isTextUIPart).map((part, i) => (
+            <Bubble key={i} align="end" variant="muted">
+              <BubbleContent className="whitespace-pre-wrap">
+                {part.text}
+              </BubbleContent>
+            </Bubble>
+          ))}
+        </MessageContent>
+      </Message>
+    )
+  }
+
+  return (
+    <Message>
+      <MessageContent>
+        {message.parts.map((part, i) => {
+          if (isTextUIPart(part)) {
+            return <Streamdown key={i}>{part.text}</Streamdown>
+          }
+          if (isReasoningUIPart(part)) {
+            return <ReasoningPart key={i} part={part} />
+          }
+          if (isDynamicToolUIPart(part)) {
+            return <ToolPart key={part.toolCallId} part={part} />
+          }
+          return null
+        })}
+      </MessageContent>
+    </Message>
+  )
+}
+
+function ReasoningPart({ part }: { part: ReasoningUIPart }) {
+  return (
+    <TraceCollapsible>
+      <TraceCollapsibleTrigger>
+        <TraceLine status={part.state === "streaming" ? "running" : undefined}>
+          <TraceIcon>
+            <BrainIcon />
+          </TraceIcon>
+          <TraceTitle>
+            {part.state === "streaming" ? "Thinking" : "Thought"}
+          </TraceTitle>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent className="whitespace-pre-wrap">
+        {part.text}
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  )
+}
+
+function ToolPart({ part }: { part: DynamicToolUIPart }) {
+  const failed = part.state === "output-error"
+  const done = part.state === "output-available"
+  return (
+    <TraceCollapsible>
+      <TraceCollapsibleTrigger>
+        <TraceLine status={failed ? "error" : done ? undefined : "running"}>
+          <TraceIcon>
+            <WrenchIcon />
+          </TraceIcon>
+          <TraceTitle>
+            {failed ? "Failed" : done ? "Called" : "Calling"}{" "}
+            <code>{part.toolName}</code>
+          </TraceTitle>
+        </TraceLine>
+      </TraceCollapsibleTrigger>
+      <TraceCollapsibleContent className="flex flex-col gap-2">
+        <CodeBlock size="sm">
+          <CodeBlockContent wrap>
+            {JSON.stringify(part.input, null, 2)}
+          </CodeBlockContent>
+        </CodeBlock>
+        {done && (
+          <CodeBlock size="sm">
+            <CodeBlockContent wrap>
+              {JSON.stringify(part.output, null, 2)}
+            </CodeBlockContent>
+          </CodeBlock>
+        )}
+        {failed && (
+          <CodeBlock size="sm" variant="destructive">
+            <CodeBlockContent wrap>{part.errorText}</CodeBlockContent>
+          </CodeBlock>
+        )}
+      </TraceCollapsibleContent>
+    </TraceCollapsible>
+  )
+}

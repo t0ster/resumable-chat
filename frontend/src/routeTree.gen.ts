@@ -13,6 +13,7 @@ import { Route as AppRouteImport } from './routes/_app'
 import { Route as AppIndexRouteImport } from './routes/_app/index'
 import { Route as ApiSplatRouteImport } from './routes/api/$'
 import { Route as AppChatsChatIdRouteImport } from './routes/_app/chats/$chatId'
+import { Route as AppChatsNewRouteImport } from './routes/_app/chats/new'
 
 const AppRoute = AppRouteImport.update({
   id: '/_app',
@@ -33,16 +34,23 @@ const AppChatsChatIdRoute = AppChatsChatIdRouteImport.update({
   path: '/chats/$chatId',
   getParentRoute: () => AppRoute,
 } as any)
+const AppChatsNewRoute = AppChatsNewRouteImport.update({
+  id: '/chats/new',
+  path: '/chats/new',
+  getParentRoute: () => AppRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AppIndexRoute
   '/api/$': typeof ApiSplatRoute
   '/chats/$chatId': typeof AppChatsChatIdRoute
+  '/chats/new': typeof AppChatsNewRoute
 }
 export interface FileRoutesByTo {
   '/api/$': typeof ApiSplatRoute
   '/': typeof AppIndexRoute
   '/chats/$chatId': typeof AppChatsChatIdRoute
+  '/chats/new': typeof AppChatsNewRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -50,13 +58,20 @@ export interface FileRoutesById {
   '/api/$': typeof ApiSplatRoute
   '/_app/': typeof AppIndexRoute
   '/_app/chats/$chatId': typeof AppChatsChatIdRoute
+  '/_app/chats/new': typeof AppChatsNewRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/api/$' | '/chats/$chatId'
+  fullPaths: '/' | '/api/$' | '/chats/$chatId' | '/chats/new'
   fileRoutesByTo: FileRoutesByTo
-  to: '/api/$' | '/' | '/chats/$chatId'
-  id: '__root__' | '/_app' | '/api/$' | '/_app/' | '/_app/chats/$chatId'
+  to: '/api/$' | '/' | '/chats/$chatId' | '/chats/new'
+  id:
+    | '__root__'
+    | '/_app'
+    | '/api/$'
+    | '/_app/'
+    | '/_app/chats/$chatId'
+    | '/_app/chats/new'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -94,17 +109,26 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AppChatsChatIdRouteImport
       parentRoute: typeof AppRoute
     }
+    '/_app/chats/new': {
+      id: '/_app/chats/new'
+      path: '/chats/new'
+      fullPath: '/chats/new'
+      preLoaderRoute: typeof AppChatsNewRouteImport
+      parentRoute: typeof AppRoute
+    }
   }
 }
 
 interface AppRouteChildren {
   AppIndexRoute: typeof AppIndexRoute
   AppChatsChatIdRoute: typeof AppChatsChatIdRoute
+  AppChatsNewRoute: typeof AppChatsNewRoute
 }
 
 const AppRouteChildren: AppRouteChildren = {
   AppIndexRoute: AppIndexRoute,
   AppChatsChatIdRoute: AppChatsChatIdRoute,
+  AppChatsNewRoute: AppChatsNewRoute,
 }
 
 const AppRouteWithChildren = AppRoute._addFileChildren(AppRouteChildren)

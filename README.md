@@ -180,8 +180,7 @@ backend's dev-only `POST /api/v1/private/chats` (mounted when
 ## Frontend
 
 `frontend/`: TanStack Start + AI SDK UI (`useChat`) + shadcn/ui (Tailwind v4),
-managed with bun. Read-only for now: it shows existing chats; the composer is
-disabled until the run endpoints exist.
+managed with bun. It lists chats, starts new ones and sends messages.
 
 ```bash
 cd frontend
@@ -196,7 +195,8 @@ bun run build && PORT=3000 bun run start   # production: Nitro server in .output
   `src/routes/api/$.ts`, forwards `/api/*` to the backend's `/api/v1/*`
   (`proxyToBackend` in `src/lib/backend.ts`): method, body, query,
   `accept`/`content-type`/`last-event-id`, with the response streamed back and
-  its status passed through. New backend endpoints need no frontend change.
+  its status and stream headers (`content-type`, `cache-control`,
+  `x-vercel-ai-ui-message-stream`, `x-accel-buffering`) passed through. New backend endpoints need no frontend change.
 - Loaders use `apiFetch("/api/...")`: in the browser a normal fetch through the
   route; during SSR it calls `proxyToBackend` in-process (no request to its own
   origin).
@@ -204,13 +204,37 @@ bun run build && PORT=3000 bun run start   # production: Nitro server in .output
   Sidebar listing chats from `GET /chats`, newest first. The loader fetches
   the first page once (`shouldReload: false`); "Load more" follows
   `next_cursor` and appends. On mobile the sidebar is a sheet that closes when
-  a chat opens. `/` asks to pick a chat.
-- `/chats/$chatId` loads the chat and renders `useChat({ id, messages })`
+  a chat opens. `/` asks to pick a chat; "New chat" opens `/chats/new`.
+- The open chat's AI SDK `Chat` lives in `ActiveChatProvider`
+  (`src/lib/active-chat.tsx`), mounted in the `_app` layout, not in the page:
+  pages call `getChat(id, messages)` and `useChat({ chat })`. A page change
+  does not stop a reply (an external `Chat` is not stopped on unmount), so the
+  new-chat page can move to its own URL mid-reply. One chat at a time: opening
+  another starts a fresh `Chat` from its loader; a reply left behind keeps
+  streaming in the background and the run goes on.
+- `/chats/new` makes the chat id with `crypto.randomUUID()`; the backend
+  creates the chat on the first message. Once that request returns 200 (the
+  chat exists), the provider `navigate`s to `/chats/{id}` (replace) while the
+  reply streams.
+- `/chats/$chatId` loads the chat and renders it (`src/components/chat-view.tsx`)
   with shadcn's AI Elements patterns: Chat (`message-scroller`, `message`,
   `bubble`), Reasoning and Tool (`trace`, `code-block`), Prompt Input
-  (`input-group`, disabled). Assistant text is markdown via Streamdown. A
-  running "Generating a reply" line shows when `active_run_id` is set. 404 and
-  422 render "Chat not found" / "Invalid chat id".
+  (`input-group`). Assistant text is markdown via Streamdown. 404 and 422
+  render "Chat not found" / "Invalid chat id".
+- Sending: a `DefaultChatTransport` posts to
+  `/api/chats/{id}/runs/stream`, with only the new message (the backend has
+  the history). Enter sends, Shift+Enter adds a line. When the reply ends (or
+  fails) the loader reloads; its saved messages replace useChat's whenever
+  nothing is streaming. A failed reply shows its error and a Retry
+  (`regenerate`, which resends the same user message).
+- A run this page did not start (`active_run_id` set on load: another tab, or
+  a reload mid-reply) shows "Generating a reply", disables sending, and the
+  chat reloads every 2 s until the run ends: joining the stream needs the
+  join endpoint (this also applies when you come back to a chat whose reply
+  this tab left streaming).
+- The sidebar reloads its first page when a send's request returns 200 and
+  when a reply ends, and puts it on top of the chats already loaded (no
+  duplicates; "Load more" keeps its cursor), so new and updated chats move up.
 - UI components are shadcn CLI output in `src/components/ui/` (plus
   `code-block`'s `src/lib/highlighter.tsx` and `src/hooks/use-highlighted-code.ts`,
   `sidebar`'s `src/hooks/use-mobile.ts`),

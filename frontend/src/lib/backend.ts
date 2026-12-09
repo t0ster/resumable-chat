@@ -3,7 +3,13 @@ import { createIsomorphicFn, createServerOnlyFn } from "@tanstack/react-start"
 // Headers passed through in each direction. Everything else (host, cookies,
 // hop-by-hop, content-length/encoding) is left for fetch to set.
 const REQUEST_HEADERS = ["accept", "content-type", "last-event-id"]
-const RESPONSE_HEADERS = ["content-type", "cache-control"]
+const RESPONSE_HEADERS = [
+  "content-type",
+  "cache-control",
+  // AI SDK UI message streams (runs/stream).
+  "x-vercel-ai-ui-message-stream",
+  "x-accel-buffering",
+]
 
 function pick(headers: Headers, names: Array<string>): Headers {
   const out = new Headers()
