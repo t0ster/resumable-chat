@@ -11,6 +11,8 @@ from starlette.middleware.cors import CORSMiddleware
 from app.agent.graph import build_graph
 from app.api.main import api_router
 from app.core.config import settings
+from app.core.db import engine
+from app.core.redis import redis_client
 
 
 def custom_generate_unique_id(route: APIRoute) -> str:
@@ -27,6 +29,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ) as pool:
         app.state.graph = build_graph(AsyncPostgresSaver(pool))  # type: ignore[arg-type]
         yield
+    await redis_client.aclose()
+    await engine.dispose()
 
 
 app = FastAPI(
@@ -44,7 +48,6 @@ if settings.all_cors_origins:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
-        expose_headers=["X-Run-Id"],
     )
 
 app.include_router(api_router, prefix=settings.API_V1_STR)

@@ -9,8 +9,20 @@ client can disconnect and rejoin the stream. Layout follows
 - LangGraph (`StateGraph(MessagesState)`) with the Postgres checkpointer: a chat
   is a LangGraph thread (`thread_id` = chat id) and its messages are the
   thread's state. The model comes from `init_chat_model(LLM_MODEL)`.
-- FastAPI + SQLModel on Postgres: chats (title, `active_run_id`) and runs
-- Redis: run heartbeats now; Redis Streams for run events next
+- FastAPI + SQLModel on Postgres: chats (title, `active_run_id`). There is no
+  runs table: `active_run_id` is the only durable run state.
+- Redis: everything else about a run, keyed by run id:
+
+  | Key | Holds | Lifetime |
+  | - | - | - |
+  | `run:{id}` | hash: `chat_id`, `assistant_message_id` | safety TTL at start, `RUN_STREAM_TTL_SECONDS` after finish |
+  | `run:{id}:events` | Redis Stream of UI stream parts | same as `run:{id}` |
+  | `run:{id}:alive` | heartbeat, renewed by the worker | `RUN_HEARTBEAT_TTL_SECONDS` |
+  | `run:{id}:cancel` | cancel request | short |
+
+  Joining a run reads `run:{id}`: missing means expired or unknown (404, the
+  client refetches the chat); its `chat_id` must match the URL. Only the
+  heartbeat is used so far.
 
 ## Run locally
 
@@ -57,7 +69,7 @@ Docs: http://localhost:8000/docs
   During a run it includes the new user message but not the reply in progress.
 - `active_run_id` set means a run is generating: join its stream.
 - If a run is marked active but its heartbeat key (`run:{id}:alive`) has
-  expired, the worker died. The endpoint marks the run `error`, clears
+  expired, the worker died. The endpoint clears
   `active_run_id` (only if that run is still the active one) and returns `null`.
 
 ## Tests
