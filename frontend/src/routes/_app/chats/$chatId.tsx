@@ -47,6 +47,7 @@ import {
   MessageScrollerProvider,
   MessageScrollerViewport,
 } from "@/components/ui/message-scroller"
+import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   TraceCollapsible,
@@ -57,10 +58,10 @@ import {
   TraceTitle,
 } from "@/components/ui/trace"
 
-export const Route = createFileRoute("/chats/$chatId")({
+export const Route = createFileRoute("/_app/chats/$chatId")({
   loader: ({ params }) => fetchChat(params.chatId),
   head: ({ loaderData }) => ({
-    meta: [{ title: loaderData ? loaderData.title : "Chat" }],
+    meta: [{ title: loaderData?.title ?? "Chat" }],
   }),
   component: ChatPage,
   pendingComponent: ChatPending,
@@ -121,22 +122,33 @@ function ChatLayout({
 }) {
   return (
     <div className="flex h-svh flex-col">
-      <header className="border-b">
-        <div className="mx-auto w-full max-w-3xl p-4">
-          <h1 className="truncate font-medium">
-            {chat ? chat.title : <Skeleton className="h-5 w-48" />}
-          </h1>
-          {chat && (
-            <p className="text-xs text-muted-foreground">
-              Updated {/* Locale/timezone differ between server and browser. */}
-              <ClientOnly>
-                <time dateTime={chat.updated_at}>
-                  {new Date(chat.updated_at).toLocaleString()}
-                </time>
-              </ClientOnly>
-            </p>
-          )}
+      {/* Trigger pinned left; a same-width spacer on the right keeps the
+          title column centred like the messages below. */}
+      <header className="flex items-center gap-2 border-b px-2">
+        <SidebarTrigger className="shrink-0" />
+        <div className="mx-auto w-full max-w-3xl min-w-0 px-2 py-4">
+          <div className="min-w-0">
+            <h1 className="truncate font-medium">
+              {chat ? (
+                (chat.title ?? "Untitled chat")
+              ) : (
+                <Skeleton className="h-5 w-48" />
+              )}
+            </h1>
+            {chat && (
+              <p className="text-xs text-muted-foreground">
+                Updated{" "}
+                {/* Locale/timezone differ between server and browser. */}
+                <ClientOnly>
+                  <time dateTime={chat.updated_at}>
+                    {new Date(chat.updated_at).toLocaleString()}
+                  </time>
+                </ClientOnly>
+              </p>
+            )}
+          </div>
         </div>
+        <div aria-hidden className="size-7 shrink-0" />
       </header>
       {children}
       <form
@@ -295,7 +307,7 @@ function ChatNotFound({ data }: NotFoundRouteProps) {
       </EmptyHeader>
       <EmptyContent>
         <Button asChild variant="outline">
-          <Link to="/">Open another chat</Link>
+          <Link to="/">Back to chats</Link>
         </Button>
       </EmptyContent>
     </Empty>

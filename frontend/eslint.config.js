@@ -22,6 +22,7 @@ export default [
       ".prettierrc",
       "src/components/ui/**",
       "src/hooks/use-highlighted-code.ts",
+      "src/hooks/use-mobile.ts",
       "src/lib/highlighter.tsx",
     ],
   },

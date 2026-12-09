@@ -120,16 +120,20 @@ bun run lint && bun run typecheck
 - Loaders use `apiFetch("/api/...")`: in the browser a normal fetch through the
   route; during SSR it calls `proxyToBackend` in-process (no request to its own
   origin).
+- Pages sit in the pathless `_app` layout (`src/routes/_app.tsx`): a shadcn
+  Sidebar listing chats from `GET /chats`, newest first. The loader fetches
+  the first page once (`shouldReload: false`); "Load more" follows
+  `next_cursor` and appends. On mobile the sidebar is a sheet that closes when
+  a chat opens. `/` asks to pick a chat.
 - `/chats/$chatId` loads the chat and renders `useChat({ id, messages })`
   with shadcn's AI Elements patterns: Chat (`message-scroller`, `message`,
   `bubble`), Reasoning and Tool (`trace`, `code-block`), Prompt Input
   (`input-group`, disabled). Assistant text is markdown via Streamdown. A
   running "Generating a reply" line shows when `active_run_id` is set. 404 and
   422 render "Chat not found" / "Invalid chat id".
-- There is no list endpoint, so `/` opens a chat by id. Get the seeded one with
-  `psql … -c "select id from chat limit 1"`.
 - UI components are shadcn CLI output in `src/components/ui/` (plus
-  `code-block`'s `src/lib/highlighter.tsx` and `src/hooks/use-highlighted-code.ts`),
+  `code-block`'s `src/lib/highlighter.tsx` and `src/hooks/use-highlighted-code.ts`,
+  `sidebar`'s `src/hooks/use-mobile.ts`),
   kept as generated and not linted: `bunx shadcn@latest add <name>`.
 
 ## Not yet

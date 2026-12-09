@@ -2,13 +2,32 @@ import { notFound } from "@tanstack/react-router"
 import type { UIMessage } from "ai"
 import { apiFetch } from "@/lib/backend"
 
-export type Chat = {
+export type ChatSummary = {
   id: string
-  title: string
+  title: string | null
   created_at: string
   updated_at: string
+}
+
+export type Chat = ChatSummary & {
   messages: Array<UIMessage>
   active_run_id: string | null
+}
+
+/** A page of `GET /chats`: most recently updated first. */
+export type ChatList = {
+  data: Array<ChatSummary>
+  /** Pass back as `cursor` for the next page; null on the last page. */
+  next_cursor: string | null
+}
+
+export async function fetchChats(cursor?: string): Promise<ChatList> {
+  const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""
+  const res = await apiFetch(`/api/chats${query}`)
+  if (!res.ok) {
+    throw new Error(`Failed to load chats (${res.status})`)
+  }
+  return (await res.json()) as ChatList
 }
 
 export type ChatNotFoundData = { reason: "not-found" | "invalid-id" }
