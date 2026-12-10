@@ -1,4 +1,5 @@
 import uuid
+from functools import cache
 from typing import Any, cast
 
 from langchain.chat_models import init_chat_model
@@ -34,8 +35,6 @@ def build_graph(
     """The chat agent; `model` defaults to init_chat_model(LLM_MODEL)."""
 
     async def call_model(state: MessagesState) -> dict[str, list[AnyMessage]]:
-        # Built per call so the app starts (and reads chats) without model
-        # credentials.
         llm = model or _default_model()
         return {"messages": [await llm.ainvoke(state["messages"])]}
 
@@ -45,6 +44,7 @@ def build_graph(
     return builder.compile(checkpointer=checkpointer)
 
 
+@cache
 def _default_model() -> BaseChatModel:
     if settings.LLM_MODEL == "echo":
         return EchoChatModel()
