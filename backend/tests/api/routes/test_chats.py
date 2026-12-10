@@ -6,6 +6,8 @@ from datetime import datetime, timedelta, timezone
 
 from httpx import AsyncClient
 from langchain_core.messages import AIMessageChunk
+from sqlalchemy import QueuePool
+from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.agent.ui_stream import ERROR_TEXT
@@ -130,6 +132,30 @@ async def test_message_during_run_conflicts(
     assert r.status_code == 409
     model.gate.set()
     assert parse_sse((await first).text)[-2:] == [{"type": "finish"}, DONE]
+
+
+async def test_stream_holds_no_db_connection(
+    client: AsyncClient, db: AsyncSession, model: ScriptedChatModel
+) -> None:
+    """A reply can take minutes: it must not hold a pooled connection."""
+    model.gate = asyncio.Event()
+    model.replies = [[AIMessageChunk(content="Hel"), AIMessageChunk(content="lo")]]
+    chat_id = await create_chat(client)
+    # The request's session is `db` (conftest), so the route's own handling
+    # decides what is checked out: the override is never closed by FastAPI.
+    # The graph's checkpointer has its own psycopg pool, not counted here.
+    assert isinstance(db.bind, AsyncEngine)
+    pool = db.bind.pool
+    assert isinstance(pool, QueuePool)
+    await db.close()
+    assert pool.checkedout() == 0
+
+    request = asyncio.create_task(send_message(client, chat_id))
+    await wait_until(lambda: bool(model.calls))  # streaming, mid-reply
+
+    assert pool.checkedout() == 0
+    model.gate.set()
+    assert parse_sse((await request).text)[-2:] == [{"type": "finish"}, DONE]
 
 
 async def test_model_error_ends_stream_and_releases_chat(

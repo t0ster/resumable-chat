@@ -122,6 +122,10 @@ async def create_run_stream(
         )
     except runs.RunConflictError:
         raise HTTPException(status_code=409, detail="Chat has a run in progress")
+    # FastAPI keeps yield dependencies open until the response has streamed:
+    # close the session now, so the transaction opened
+    # doesn't hold a pooled connection for the whole reply.
+    await session.close()
     return StreamingResponse(
         to_ui_message_sse(runs.read_events(redis, run_id)),
         media_type="text/event-stream",
