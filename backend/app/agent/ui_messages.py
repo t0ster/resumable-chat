@@ -52,6 +52,9 @@ def to_human_message(message: UIMessage) -> HumanMessage:
     """
     if message.role != "user":
         raise ValueError("Expected a user message")
+    # The id becomes the thread message's id; reading the chat needs one.
+    if not message.id.strip():
+        raise ValueError("Message id is empty")
     texts: list[str] = []
     for part in message.parts:
         if part.get("type") != "text" or not isinstance(part.get("text"), str):
