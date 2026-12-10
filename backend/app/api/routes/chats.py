@@ -70,7 +70,6 @@ async def read_chat(
     active_run_id = await crud.resolve_active_run(
         session=session, redis=redis, chat=chat
     )
-    await session.commit()  # a stale run it cleared
     messages = await crud.get_chat_messages(graph=graph, chat_id=chat.id)
 
     return ChatDetailPublic.model_validate(
