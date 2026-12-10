@@ -13,4 +13,5 @@ router = APIRouter(prefix="/private", tags=["private"])
 async def create_chat(session: SessionDep, chat_in: PrivateChatCreate) -> ChatPublic:
     """Create a chat, optionally with a given `updated_at` (to test ordering)."""
     chat = await crud.create_chat(session=session, chat_in=chat_in)
+    await session.commit()
     return ChatPublic.model_validate(chat)

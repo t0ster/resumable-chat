@@ -62,7 +62,11 @@ async def start_run(
     chat: Chat,
     message: HumanMessage,
 ) -> uuid.UUID:
-    """Append `message` to the chat and generate the reply in the background."""
+    """Append `message` to the chat and generate the reply in the background.
+
+    Commits the session once the run is claimed, with the caller's pending
+    writes, before the worker starts.
+    """
     run_id = uuid.uuid4()
     # Heartbeat first: GET /chats/{id} must never see the run without it.
     async with redis.pipeline() as pipe:
@@ -73,6 +77,13 @@ async def start_run(
     if not await crud.claim_run(session=session, chat=chat, run_id=run_id):
         await redis.delete(run_key(run_id), run_alive_key(run_id))
         raise RunConflictError
+    # One commit for the chat the route may have just created and the claim:
+    # both are conditional statements Postgres serializes on the row lock, so
+    # committing them together loses no guarantee, and a new chat is never
+    # visible unclaimed. Before the worker starts, which releases the run in
+    # its own session, and before the response streams, so concurrent sends
+    # see the claim and get 409.
+    await session.commit()
     await _append(redis, run_id, ("metadata", json.dumps({"run_id": str(run_id)})))
     task = asyncio.create_task(
         _work(
@@ -153,6 +164,7 @@ async def _work(
     # must not see the run still active then.
     async with session_factory() as session:
         await crud.release_run(session=session, chat_id=chat_id, run_id=run_id)
+        await session.commit()
     await _append(redis, run_id, *tail, END)
     async with redis.pipeline() as pipe:
         pipe.expire(run_key(run_id), settings.RUN_STREAM_TTL_SECONDS)

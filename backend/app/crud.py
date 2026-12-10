@@ -1,3 +1,8 @@
+"""Data access. Nothing here commits: callers own the transaction and decide
+when its writes become visible (SQLAlchemy's "keep the session lifecycle
+separate and external" guidance).
+"""
+
 import uuid
 
 from langchain_core.messages import AnyMessage
@@ -17,22 +22,27 @@ async def get_chat(*, session: AsyncSession, chat_id: uuid.UUID) -> Chat | None:
 
 
 async def get_or_create_chat(*, session: AsyncSession, chat_id: uuid.UUID) -> Chat:
-    """The chat, created (untitled) if missing. Safe under concurrent calls."""
+    """The chat, created (untitled) if missing. Safe under concurrent calls.
+
+    Doesn't commit. A concurrent insert of the same id waits for this
+    transaction to end, then does nothing.
+    """
     await session.exec(
         insert(Chat).values(id=chat_id).on_conflict_do_nothing(index_elements=["id"])
     )
-    await session.commit()
     chat = await session.get(Chat, chat_id)
     assert chat is not None
     return chat
 
 
 async def create_chat(*, session: AsyncSession, chat_in: PrivateChatCreate) -> Chat:
+    """Add a chat. Doesn't commit; flushes, so the returned chat has its row's
+    values."""
     chat = Chat(title=chat_in.title)
     if chat_in.updated_at is not None:
         chat.updated_at = chat_in.updated_at
     session.add(chat)
-    await session.commit()
+    await session.flush()
     await session.refresh(chat)
     return chat
 
@@ -73,23 +83,23 @@ async def claim_run(*, session: AsyncSession, chat: Chat, run_id: uuid.UUID) -> 
     """Make run_id the chat's active run, unless another run holds it.
 
     Also bumps updated_at: a chat with a new message moves to the top of the
-    list.
+    list. Doesn't commit: other requests see the claim only once the caller
+    commits.
     """
-    # Conditional, so of two concurrent requests only one wins.
+    # Conditional, so of two concurrent requests only one wins: the second
+    # waits on the row lock, then matches no row.
     result = await session.exec(
         update(Chat)
         .where(col(Chat.id) == chat.id, col(Chat.active_run_id).is_(None))
         .values(active_run_id=run_id, updated_at=get_datetime_utc())
     )
-    await session.commit()
-    await session.refresh(chat)
     return result.rowcount == 1
 
 
 async def release_run(
     *, session: AsyncSession, chat_id: uuid.UUID, run_id: uuid.UUID
 ) -> None:
-    """Clear the chat's active run, if it is still run_id."""
+    """Clear the chat's active run, if it is still run_id. Doesn't commit."""
     # Conditional: only clear if this run is still the active one, so a run
     # started in the meantime is never released by mistake.
     await session.exec(
@@ -97,21 +107,24 @@ async def release_run(
         .where(col(Chat.id) == chat_id, col(Chat.active_run_id) == run_id)
         .values(active_run_id=None, updated_at=get_datetime_utc())
     )
-    await session.commit()
 
 
 async def clear_stale_run(
     *, session: AsyncSession, chat: Chat, run_id: uuid.UUID
 ) -> None:
-    """Release a chat whose run's worker died."""
+    """Release a chat whose run's worker died. Doesn't commit."""
     await release_run(session=session, chat_id=chat.id, run_id=run_id)
+    # resolve_active_run reads chat.active_run_id right after this.
     await session.refresh(chat)
 
 
 async def resolve_active_run(
     *, session: AsyncSession, redis: Redis, chat: Chat
 ) -> uuid.UUID | None:
-    """Return the chat's run in progress, clearing it first if its worker is gone."""
+    """Return the chat's run in progress, clearing it first if its worker is gone.
+
+    Doesn't commit: the caller commits the clearing.
+    """
     run_id = chat.active_run_id
     if run_id is None:
         return None
