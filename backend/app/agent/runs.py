@@ -8,6 +8,9 @@ Key layout: README, "Stack".
 Events follow the LangGraph Agent Server's `messages-tuple` stream mode:
 `metadata` ({"run_id"}) first, then `messages` ([LangChain message chunk,
 LangGraph metadata]) per token, then `error` if the run failed, and `end`.
+A run whose worker stopped early (shutdown, crash) ends with an `error`
+(INTERRUPTED) instead: written by the worker if it could, else added by
+readers once its heartbeat is gone.
 """
 
 import asyncio
@@ -23,6 +26,7 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app import crud
 from app.agent.graph import ChatGraph, thread_config
+from app.agent.ui_stream import ERROR_TEXT, INTERRUPTED_TEXT
 from app.core.config import settings
 from app.core.redis import run_alive_key, run_cancel_key, run_events_key, run_key
 from app.models import Chat
@@ -38,7 +42,11 @@ END: Event = ("end", "null")
 # Not shown to the client: details go to the server log.
 ERROR: Event = (
     "error",
-    json.dumps({"error": "RunError", "message": "An error occurred."}),
+    json.dumps({"error": "RunError", "message": ERROR_TEXT}),
+)
+INTERRUPTED: Event = (
+    "error",
+    json.dumps({"error": "RunInterrupted", "message": INTERRUPTED_TEXT}),
 )
 # How often the worker renews its heartbeat and checks for a cancel request.
 HEARTBEAT_INTERVAL_SECONDS = 1.0
@@ -82,7 +90,8 @@ async def start_run(
             session_factory=session_factory,
             redis=redis,
             graph=graph,
-        )
+        ),
+        name=_task_name(run_id),
     )
     RUN_TASKS.add(task)
     task.add_done_callback(RUN_TASKS.discard)
@@ -92,8 +101,8 @@ async def start_run(
 async def read_events(redis: Redis, run_id: uuid.UUID) -> AsyncIterator[Event]:
     """The run's events, from the start, until `end`.
 
-    Stops early if the worker's heartbeat is gone and nothing more was
-    written.
+    If the worker's heartbeat is gone and nothing more was written, ends
+    with INTERRUPTED instead.
     """
     last_id = "0-0"
     while True:
@@ -106,6 +115,7 @@ async def read_events(redis: Redis, run_id: uuid.UUID) -> AsyncIterator[Event]:
         )
         if not response:
             if not alive:
+                yield INTERRUPTED
                 return
             continue
         entries = cast(list[tuple[str, dict[str, str]]], response[0][1])
@@ -139,14 +149,58 @@ async def _work(
         await generation
     except asyncio.CancelledError:
         if not cancel_requested.is_set():
-            # The worker itself is being cancelled (shutdown): the heartbeat
-            # expires and the next GET /chats/{id} releases the chat.
+            # The worker itself is cancelled (shutdown outlasted drain_runs):
+            # end the run as interrupted, then let the cancellation through.
+            # If even this fails, readers add INTERRUPTED once the heartbeat
+            # expires, and the next GET /chats/{id} releases the chat.
+            heartbeat.cancel()
+            await _end(run_id, chat_id, session_factory, redis, INTERRUPTED)
             raise
     except Exception:
         logger.exception("Run %s failed", run_id)
         tail.append(ERROR)
     finally:
         heartbeat.cancel()
+    await _end(run_id, chat_id, session_factory, redis, *tail)
+
+
+async def drain_runs(timeout: float) -> None:
+    """On shutdown: let running replies finish for up to `timeout` seconds,
+    then cancel the rest (each ends as interrupted)."""
+    if not RUN_TASKS:
+        return
+    logger.info("Waiting for %d run(s) to finish", len(RUN_TASKS))
+    _, pending = await asyncio.wait(set(RUN_TASKS), timeout=timeout)
+    if not pending:
+        return
+    logger.warning("Interrupting %d run(s) still going at shutdown", len(pending))
+    for task in pending:
+        task.cancel()
+    # Brief: each only writes its ending.
+    await asyncio.wait(pending, timeout=5)
+
+
+def interrupt_run(run_id: uuid.UUID) -> bool:
+    """Cancel the run's worker as shutdown would (for e2e tests); False if
+    it is not running in this process."""
+    for task in RUN_TASKS:
+        if task.get_name() == _task_name(run_id):
+            return task.cancel()
+    return False
+
+
+def _task_name(run_id: uuid.UUID) -> str:
+    return f"run:{run_id}"
+
+
+async def _end(
+    run_id: uuid.UUID,
+    chat_id: uuid.UUID,
+    session_factory: SessionFactory,
+    redis: Redis,
+    *tail: Event,
+) -> None:
+    """Release the chat and end the run's event stream with `tail`, then END."""
     # A partial reply is not saved: the checkpoint only gets whole node
     # outputs, so a failed or cancelled run leaves just the user message.
     # Release before END: a client reloads the chat when it reads END, and

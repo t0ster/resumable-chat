@@ -42,6 +42,9 @@ import {
   TraceTitle,
 } from "@/components/ui/trace"
 
+/** Same text as the backend's for a run it interrupted (ui_stream.py). */
+const INTERRUPTED_TEXT = "The reply was interrupted."
+
 /**
  * Messages and composer for one chat. `otherRun`: a run this tab did not
  * start is generating a reply (shown as pending; sending is disabled).
@@ -61,6 +64,11 @@ export function ChatView({
     chat,
   })
   const busy = status === "submitted" || status === "streaming"
+  // A user message with no reply and nothing generating one: its run ended
+  // without saving a reply (interrupted, seen after a reload or after the
+  // stream was cut off).
+  const unanswered =
+    status === "ready" && !otherRun && messages.at(-1)?.role === "user"
 
   return (
     <ChatLayout
@@ -100,10 +108,10 @@ export function ChatView({
                   </TraceLine>
                 </MessageScrollerItem>
               )}
-              {status === "error" && (
+              {(status === "error" || unanswered) && (
                 <MessageScrollerItem messageId="reply-error">
                   <ReplyError
-                    message={error?.message}
+                    message={unanswered ? INTERRUPTED_TEXT : error?.message}
                     onRetry={() => void regenerate()}
                   />
                 </MessageScrollerItem>

@@ -53,6 +53,8 @@ async def to_ui_message_sse(
 
 # Not shown to the client: details go to the server log.
 ERROR_TEXT = "An error occurred."
+# The worker stopped before the reply was done (shutdown, crash).
+INTERRUPTED_TEXT = "The reply was interrupted."
 
 
 @dataclass
@@ -90,7 +92,9 @@ class UIMessageStream:
             return self.feed(message_type.model_validate(data[0]))
         if event == "error":
             self._errored = True
-            return self.error()
+            # The message is ours (runs.ERROR, runs.INTERRUPTED), never the
+            # underlying exception's.
+            return self.error(data.get("message") or ERROR_TEXT)
         if event == "end":
             # After an error the stream just ends. A cancelled run ends like a
             # finished one: the events do not tell them apart.
@@ -111,8 +115,8 @@ class UIMessageStream:
     def abort(self) -> list[Part]:
         return [*self._start(), *self._end_step(), {"type": "abort"}]
 
-    def error(self) -> list[Part]:
-        return [*self._start(), {"type": "error", "errorText": ERROR_TEXT}]
+    def error(self, text: str = ERROR_TEXT) -> list[Part]:
+        return [*self._start(), {"type": "error", "errorText": text}]
 
     def _start(self, message_id: str | None = None) -> list[Part]:
         if self._started:

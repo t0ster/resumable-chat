@@ -83,6 +83,10 @@ class Settings(BaseSettings):
     # Upper bound on a run's Redis keys while it runs, in case the worker dies
     # before setting RUN_STREAM_TTL_SECONDS.
     RUN_SAFETY_TTL_SECONDS: int = 86400
+    # On shutdown, how long running replies get to finish before they are
+    # interrupted. Keep it under the container's stop timeout (ECS: at most
+    # 120 s), so they end cleanly before SIGKILL.
+    RUN_SHUTDOWN_TIMEOUT_SECONDS: float = 110
 
 
 settings = Settings()

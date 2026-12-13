@@ -19,3 +19,14 @@ export async function createChat(
   }
   return (await res.json()) as ChatSummary
 }
+
+/** Cancel the chat's running reply as a backend shutdown would (dev-only API). */
+export async function interruptRun(
+  request: APIRequestContext,
+  chatId: string
+): Promise<void> {
+  const res = await request.post(`/api/private/chats/${chatId}/run/interrupt`)
+  if (!res.ok()) {
+    throw new Error(`interruptRun failed: ${res.status()} ${await res.text()}`)
+  }
+}

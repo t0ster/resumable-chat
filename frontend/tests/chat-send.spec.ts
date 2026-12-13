@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test"
 import type { Page } from "@playwright/test"
-import { createChat, uniquePrefix } from "./utils"
+import { createChat, interruptRun, uniquePrefix } from "./utils"
 
 // The e2e backend runs the fake echo model (LLM_MODEL=echo,
 // backend/app/agent/echo_model.py): it replies "Echo: <message>" word by
@@ -56,6 +56,52 @@ test("shows a failed reply with a retry", async ({ page, request }) => {
   await page.reload()
   await expect(page.getByText("[fail-once] Hi", { exact: true })).toHaveCount(1)
   await expect(page.getByText("Echo: [fail-once] Hi")).toBeVisible()
+})
+
+// Long enough (word by word) to interrupt mid-reply.
+const LONG_MESSAGE = `Tell me ${"more and ".repeat(30)}more`
+
+test("shows an interrupted reply with a retry", async ({ page, request }) => {
+  const chat = await createChat(request, { title: uniquePrefix() })
+  await page.goto(`/chats/${chat.id}`)
+
+  await send(page, LONG_MESSAGE)
+  // Mid-reply, the worker is cancelled as a shutdown would.
+  await expect(page.getByText("Echo: Tell me")).toBeVisible()
+  await interruptRun(request, chat.id)
+
+  await expect(page.getByText("The reply was interrupted.")).toBeVisible()
+  // Not saved: after a reload it shows the same way.
+  await page.reload()
+  await expect(page.getByText("The reply was interrupted.")).toBeVisible()
+  await page.getByRole("button", { name: "Retry" }).click()
+  await expect(page.getByText(`Echo: ${LONG_MESSAGE}`)).toBeVisible()
+  await expect(page.getByText("The reply was interrupted.")).toBeHidden()
+  await page.reload()
+  await expect(page.getByText(LONG_MESSAGE, { exact: true })).toHaveCount(1)
+  await expect(page.getByText(`Echo: ${LONG_MESSAGE}`)).toBeVisible()
+})
+
+test("recovers a reply whose stream was cut off", async ({ page, request }) => {
+  const chat = await createChat(request, { title: uniquePrefix() })
+  await page.goto(`/chats/${chat.id}`)
+  // The connection drops mid-reply (no finish, no error) while the backend
+  // goes on to save the reply.
+  await page.route("**/runs/stream", async (route) => {
+    const response = await route.fetch()
+    const body = await response.text()
+    const cut = body.indexOf('"type": "text-delta"')
+    await route.fulfill({
+      response,
+      body: body.slice(0, body.indexOf("\n\n", cut) + 2),
+    })
+  })
+
+  await send(page, "Cut off")
+
+  await expect(page.getByText("Echo: Cut off")).toBeVisible()
+  await expect(page.getByText("Cut off", { exact: true })).toHaveCount(1)
+  await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
 })
 
 test("starts a new chat", async ({ page }) => {

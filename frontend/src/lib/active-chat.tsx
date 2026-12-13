@@ -46,7 +46,9 @@ export function ActiveChatProvider({
         messages,
         transport: new DefaultChatTransport({
           api: `/api/chats/${id}/runs/stream`,
-          // The backend has the history: send only the new message.
+          // The backend has the history: send only the new message. Retry
+          // (regenerate) resends the last user message with its id, and the
+          // backend's thread replaces it rather than adding another.
           prepareSendMessagesRequest: (request) => ({
             body: { id: request.id, messages: request.messages.slice(-1) },
           }),
@@ -72,7 +74,9 @@ export function ActiveChatProvider({
         }),
         onFinish: () => {
           setChatsVersion((v) => v + 1)
-          // Reload the chat: updated_at, and active_run_id now cleared.
+          // Reload the chat: updated_at, and active_run_id now cleared. A
+          // stream that just stopped (connection lost) is replaced by what
+          // the backend has: the reply, the run still going, or no reply.
           void router.invalidate()
         },
       })

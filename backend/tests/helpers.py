@@ -30,14 +30,18 @@ async def get_chat(client: AsyncClient, chat_id: uuid.UUID) -> dict[str, Any]:
 
 
 async def send_message(
-    client: AsyncClient, chat_id: uuid.UUID, text: str = "Hi!", message_id: str = "u1"
+    client: AsyncClient,
+    chat_id: uuid.UUID,
+    text: str = "Hi!",
+    message_id: str = "u1",
+    trigger: str = "submit-message",
 ) -> Response:
     """POST what useChat's default transport sends; returns the whole stream."""
     return await client.post(
         f"{API}/chats/{chat_id}/runs/stream",
         json={
             "id": str(chat_id),
-            "trigger": "submit-message",
+            "trigger": trigger,
             "messageId": None,
             "messages": [
                 {

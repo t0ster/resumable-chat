@@ -1,6 +1,9 @@
-from fastapi import APIRouter
+import uuid
+
+from fastapi import APIRouter, HTTPException
 
 from app import crud
+from app.agent import runs
 from app.api.deps import SessionDep
 from app.models import ChatPublic, PrivateChatCreate
 
@@ -14,3 +17,14 @@ async def create_chat(session: SessionDep, chat_in: PrivateChatCreate) -> ChatPu
     """Create a chat, optionally with a given `updated_at` (to test ordering)."""
     chat = await crud.create_chat(session=session, chat_in=chat_in)
     return ChatPublic.model_validate(chat)
+
+
+@router.post("/chats/{chat_id}/run/interrupt", status_code=204)
+async def interrupt_run(session: SessionDep, chat_id: uuid.UUID) -> None:
+    """Cancel the chat's running reply the way shutdown does: it ends as
+    interrupted, without a saved reply."""
+    chat = await crud.get_chat(session=session, chat_id=chat_id)
+    if chat is None or chat.active_run_id is None:
+        raise HTTPException(status_code=404, detail="No run in progress")
+    if not runs.interrupt_run(chat.active_run_id):
+        raise HTTPException(status_code=404, detail="Run not in this process")

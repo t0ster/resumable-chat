@@ -9,6 +9,7 @@ from psycopg_pool import AsyncConnectionPool
 from starlette.middleware.cors import CORSMiddleware
 
 from app.agent.graph import build_graph
+from app.agent.runs import drain_runs
 from app.api.main import api_router
 from app.core.config import settings
 from app.core.db import engine
@@ -29,6 +30,8 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None]:
     ) as pool:
         app.state.graph = build_graph(AsyncPostgresSaver(pool))  # type: ignore[arg-type]
         yield
+        # Runs need the checkpointer's pool, Redis and the DB engine.
+        await drain_runs(settings.RUN_SHUTDOWN_TIMEOUT_SECONDS)
     await redis_client.aclose()
     await engine.dispose()
 
