@@ -1,0 +1,286 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read # paths-filter lists PR files through the API
+    outputs:
+      backend: ${{ steps.filter.outputs.backend }}
+      frontend: ${{ steps.filter.outputs.frontend }}
+      e2e: ${{ steps.filter.outputs.e2e }}
+      infra: ${{ steps.filter.outputs.infra }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Detect changed areas
+        id: filter
+        uses: dorny/paths-filter@v4.0.3
+        with:
+          filters: |
+            backend:
+              - backend/**
+              - compose.yml
+              - .github/workflows/ci.yml
+            frontend:
+              - frontend/**
+              - .github/workflows/ci.yml
+            e2e:
+              - backend/**
+              - frontend/**
+              - compose*.yml
+              - .github/workflows/ci.yml
+            infra:
+              - infra/**
+              - .github/workflows/ci.yml
+
+  backend-lint:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Lint (mypy, basedpyright, ruff)
+        run: uv run bash scripts/lint.sh
+
+  backend-test:
+    needs: changes
+    if: needs.changes.outputs.backend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Start Postgres and Redis
+        run: docker compose up -d --wait db redis
+        working-directory: .
+      - name: Run tests
+        run: uv run bash scripts/test.sh
+      - name: Stop Postgres and Redis
+        if: always()
+        run: docker compose down -v --remove-orphans
+        working-directory: .
+
+  frontend:
+    needs: changes
+    if: needs.changes.outputs.frontend == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install bun
+        uses: oven-sh/setup-bun@v2.2.0
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Lint
+        run: bun run lint
+      - name: Check formatting
+        run: bun run check
+      - name: Typecheck
+        run: bun run typecheck
+      - name: Build
+        run: bun run build
+
+  # Full stack in compose with the echo model: no API key, no published ports.
+  e2e:
+    needs: changes
+    if: needs.changes.outputs.e2e == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      COMPOSE: docker compose -p resumable-chat-e2e -f compose.yml -f compose.e2e.yml
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run Playwright against the stack
+        # html, not the config's CI "blob" reporter: blob-report/ is not
+        # mounted out of the container.
+        run: $COMPOSE run --rm --build playwright bunx playwright test --reporter=list,html
+      - name: Upload Playwright report
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            frontend/playwright-report
+            frontend/test-results
+          retention-days: 14
+      - name: Stop the stack
+        if: always()
+        run: $COMPOSE down -v --remove-orphans
+
+  # cdk synth only: renders the CloudFormation templates, no AWS calls.
+  infra:
+    needs: changes
+    if: needs.changes.outputs.infra == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: infra/aws-cdk
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: infra/aws-cdk/uv.lock
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Synth
+        # The stack is environment-agnostic; --no-lookups fails rather than
+        # call AWS if a lookup ever needs credentials.
+        run: npx --yes aws-cdk@2.1150.0 synth --no-lookups --quiet
+
+  # Single required check for branch protection: passes when every needed job
+  # succeeded or was skipped by the path filter.
+  # https://github.com/marketplace/actions/alls-green#why
+  alls-green:
+    if: always()
+    needs:
+      - changes
+      - backend-lint
+      - backend-test
+      - frontend
+      - e2e
+      - infra
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Decide whether the needed jobs succeeded or failed
+        uses: re-actors/alls-green@v1.3.0
+        with:
+          allowed-skips: backend-lint, backend-test, frontend, e2e, infra
+          jobs: ${{ toJSON(needs) }}
+
+  # Deploys main to LocalStack on oracle-1, reached over Tailscale, after
+  # approval in the production environment.
+  deploy:
+    needs: alls-green
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm # oracle-1 is arm64: build images natively
+    timeout-minutes: 45
+    environment: production
+    concurrency:
+      group: production
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write # OIDC: Tailscale and the AWS deploy role
+    defaults:
+      run:
+        working-directory: infra/aws-cdk
+    env:
+      # The server's domain and IP are secrets only so the public logs mask
+      # them (the host is reachable over Tailscale alone either way).
+      AWS_ENDPOINT_URL: https://${{ secrets.LOCALSTACK_DOMAIN }}:4566
+      AWS_ENDPOINT_URL_S3: https://s3.${{ secrets.LOCALSTACK_DOMAIN }}:4566
+      AWS_REGION: eu-central-1
+      AWS_DEFAULT_REGION: eu-central-1 # boto3 reads only this one
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Join the tailnet
+        uses: tailscale/github-action@v4.4.0
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci
+          ping: ${{ secrets.LOCALSTACK_TS_IP }}
+      - name: Assume the deploy role
+        # As on real AWS: the GitHub OIDC token buys short-lived credentials
+        # for github-deploy (stack GithubOidc), no stored keys. LocalStack
+        # doesn't verify the token; Tailscale is the real gate there.
+        uses: aws-actions/configure-aws-credentials@v6.3.2
+        with:
+          role-to-assume: arn:aws:iam::000000000000:role/github-deploy
+          role-session-name: deploy-${{ github.run_id }}
+          aws-region: eu-central-1
+          sts-endpoint: https://${{ secrets.LOCALSTACK_DOMAIN }}:4566
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.13"
+          enable-cache: true
+          cache-dependency-glob: infra/aws-cdk/**/*.lock
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Deploy
+        run: >-
+          npx --yes aws-cdk@2.1150.0 deploy ResumableChat
+          -c cpu_arch=arm64
+          --require-approval never
+          --outputs-file cdk-outputs.json
+      - name: Remove stale Cloud Map records
+        run: uv run --locked --script scripts/cloudmap_cleanup.py
+      - name: Smoke test
+        # / is the frontend; /api/chats/ goes through it to the backend and
+        # Postgres.
+        run: |
+          url=$(jq -r '.ResumableChat.Url | sub("^http://"; "https://") + ":4566"' cdk-outputs.json)
+          for path in / /api/chats/; do
+            curl -fsS --retry 10 --retry-delay 5 --retry-all-errors -o /dev/null "$url$path"
+            echo "$path OK"
+          done
