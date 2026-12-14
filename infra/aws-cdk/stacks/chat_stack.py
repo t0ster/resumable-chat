@@ -119,19 +119,36 @@ class ChatStack(cdk.Stack):
         # --- Images (built by the CDK CLI on deploy) -------------------------
 
         # Built from each Dockerfile and pushed to the bootstrap ECR repo,
-        # tagged with a hash of the build context. x86, Fargate's default
-        # platform.
+        # tagged with a hash of the build context. x86 (Fargate's default)
+        # unless `-c cpu_arch=arm64`, e.g. for LocalStack on an arm64 host,
+        # which runs the tasks as containers on its own Docker.
+        cpu_arch = self.node.try_get_context("cpu_arch") or "x86_64"
+        if cpu_arch == "arm64":
+            image_platform = ecr_assets.Platform.LINUX_ARM64
+            runtime_platform = ecs.RuntimePlatform(
+                cpu_architecture=ecs.CpuArchitecture.ARM64,
+                operating_system_family=ecs.OperatingSystemFamily.LINUX,
+            )
+        elif cpu_arch == "x86_64":
+            image_platform = ecr_assets.Platform.LINUX_AMD64
+            runtime_platform = ecs.RuntimePlatform(
+                cpu_architecture=ecs.CpuArchitecture.X86_64,
+                operating_system_family=ecs.OperatingSystemFamily.LINUX,
+            )
+        else:
+            raise ValueError(f"cpu_arch must be x86_64 or arm64, not {cpu_arch!r}")
+
         self.backend_image = ecr_assets.DockerImageAsset(
             self,
             "BackendImage",
             directory=str(REPO_ROOT / "backend"),
-            platform=ecr_assets.Platform.LINUX_AMD64,
+            platform=image_platform,
         )
         self.frontend_image = ecr_assets.DockerImageAsset(
             self,
             "FrontendImage",
             directory=str(REPO_ROOT / "frontend"),
-            platform=ecr_assets.Platform.LINUX_AMD64,
+            platform=image_platform,
         )
 
         # --- ECS cluster -----------------------------------------------------
@@ -151,7 +168,11 @@ class ChatStack(cdk.Stack):
         )
 
         backend_task = ecs.FargateTaskDefinition(
-            self, "BackendTask", cpu=256, memory_limit_mib=512
+            self,
+            "BackendTask",
+            cpu=256,
+            memory_limit_mib=512,
+            runtime_platform=runtime_platform,
         )
         assert self.db.secret is not None
         backend_task.add_container(
@@ -248,6 +269,7 @@ class ChatStack(cdk.Stack):
             cluster=self.cluster,
             cpu=256,
             memory_limit_mib=512,
+            runtime_platform=runtime_platform,
             desired_count=1,
             public_load_balancer=True,
             # Default is 60 s; a reply stream can go quiet for longer.
