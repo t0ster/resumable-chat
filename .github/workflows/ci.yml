@@ -217,7 +217,11 @@ jobs:
   # approval in the production environment.
   deploy:
     needs: alls-green
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # !cancelled(): a job skipped by the path filter would otherwise skip
+    # this one too, even with alls-green passing in between.
+    if: >-
+      !cancelled() && needs.alls-green.result == 'success'
+      && github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04-arm # oracle-1 is arm64: build images natively
     timeout-minutes: 45
     environment: production
