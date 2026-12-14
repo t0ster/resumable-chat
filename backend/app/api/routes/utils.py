@@ -6,3 +6,8 @@ router = APIRouter(prefix="/utils", tags=["utils"])
 @router.get("/health-check/")
 def health_check() -> bool:
     return True
+
+
+@router.get("/hello/")
+def hello() -> dict[str, str]:
+    return {"message": "Hello, world!"}
