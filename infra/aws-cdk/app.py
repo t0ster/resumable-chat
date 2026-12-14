@@ -21,7 +21,9 @@ ChatStack(
 GithubOidcStack(
     app,
     "GithubOidc",
-    github_subject="repo:t0ster/resumable-chat:environment:production",
+    # Immutable subject format (owner@id/repo@id), the default for repos
+    # created after 2026-07-15; it can't be turned off.
+    github_subject="repo:t0ster@219471/resumable-chat@1495106384:environment:production",
     env=env,
 )
 
