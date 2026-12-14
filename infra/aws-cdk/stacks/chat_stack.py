@@ -71,7 +71,11 @@ class ChatStack(cdk.Stack):
             vpc=self.vpc,
             database_name="app",
             # Secrets Manager secret with username, password, host, port, dbname.
-            credentials=rds.Credentials.from_generated_secret("postgres"),
+            # No URL delimiters in the password: the backend builds its DB URL
+            # from it unescaped (a "," reads as a second host).
+            credentials=rds.Credentials.from_generated_secret(
+                "postgres", exclude_characters=" %+~`#$&*()|[]{}:;<>?!'/@\"\\,^"
+            ),
             # Defaults here are 100 GiB of gp2, unencrypted.
             allocated_storage=20,
             max_allocated_storage=100,
