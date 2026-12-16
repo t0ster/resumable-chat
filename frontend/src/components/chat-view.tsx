@@ -46,19 +46,26 @@ import {
 const INTERRUPTED_TEXT = "The reply was interrupted."
 
 /**
- * Messages and composer for one chat. `otherRun`: a run this tab did not
- * start is generating a reply (shown as pending; sending is disabled).
+ * A run this tab is not streaming. `lost`: this tab's stream of it was cut
+ * (else it was found on load). `onReconnect` rejoins it; unset while the
+ * chat reloads and it is not known yet whether the run is still going.
+ */
+export type ActiveRun = { lost: boolean; onReconnect?: () => void }
+
+/**
+ * Messages and composer for one chat. While `run` is set, sending and Retry
+ * are off: the backend would refuse a message during a run (409).
  */
 export function ChatView({
   chat,
   data,
   title,
-  otherRun = false,
+  run,
 }: {
   chat: UIChat<UIMessage>
   data?: Chat
   title?: string
-  otherRun?: boolean
+  run?: ActiveRun
 }) {
   const { messages, sendMessage, regenerate, status, error } = useChat({
     chat,
@@ -68,7 +75,7 @@ export function ChatView({
   // without saving a reply (interrupted, seen after a reload or after the
   // stream was cut off).
   const unanswered =
-    status === "ready" && !otherRun && messages.at(-1)?.role === "user"
+    status === "ready" && !run && messages.at(-1)?.role === "user"
 
   return (
     <ChatLayout
@@ -76,7 +83,7 @@ export function ChatView({
       title={title}
       composer={
         <Composer
-          disabled={busy || otherRun}
+          disabled={busy || run !== undefined}
           onSend={(text) => void sendMessage({ text })}
         />
       }
@@ -101,14 +108,19 @@ export function ChatView({
                   <ChatMessage message={message} />
                 </MessageScrollerItem>
               ))}
-              {(status === "submitted" || otherRun) && (
+              {status === "submitted" && (
                 <MessageScrollerItem messageId="pending-reply">
                   <TraceLine status="running">
                     <TraceTitle>Generating a reply</TraceTitle>
                   </TraceLine>
                 </MessageScrollerItem>
               )}
-              {(status === "error" || unanswered) && (
+              {run?.onReconnect && (
+                <MessageScrollerItem messageId="active-run">
+                  <RunNotice lost={run.lost} onReconnect={run.onReconnect} />
+                </MessageScrollerItem>
+              )}
+              {((status === "error" && !run) || unanswered) && (
                 <MessageScrollerItem messageId="reply-error">
                   <ReplyError
                     message={unanswered ? INTERRUPTED_TEXT : error?.message}
@@ -228,6 +240,27 @@ function Composer({
         </InputGroupAddon>
       </InputGroup>
     </form>
+  )
+}
+
+function RunNotice({
+  lost,
+  onReconnect,
+}: {
+  lost: boolean
+  onReconnect: () => void
+}) {
+  return (
+    <div className="flex items-center gap-2 text-sm text-muted-foreground">
+      <span className="min-w-0 flex-1">
+        {lost
+          ? "Connection lost. The reply is still being generated."
+          : "A reply is being generated."}
+      </span>
+      <Button variant="outline" size="sm" onClick={onReconnect}>
+        Reconnect
+      </Button>
+    </div>
   )
 }
 

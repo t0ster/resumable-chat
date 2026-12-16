@@ -106,26 +106,84 @@ test("recovers a reply whose stream was cut off", async ({ page, request }) => {
   await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
 })
 
-test("rejoins a reply after a reload", async ({ page, request }) => {
+// Long enough to reload and reconnect, more than once, mid-reply.
+const LONGER_MESSAGE = `Tell me ${"more and ".repeat(100)}more`
+
+/** Sending is off during a run (the backend would answer 409). */
+async function expectSendingDisabled(page: Page) {
+  await page.getByRole("textbox", { name: "Message" }).fill("Another one")
+  await expect(page.getByRole("button", { name: "Send" })).toBeDisabled()
+}
+
+function streamUrl(chatId: string): string {
+  return `**/api/chats/${chatId}/stream`
+}
+
+test("reconnects to a reply after a reload", async ({ page, request }) => {
   const chat = await createChat(request, { title: uniquePrefix() })
   await page.goto(`/chats/${chat.id}`)
-
-  await send(page, LONG_MESSAGE)
+  await send(page, LONGER_MESSAGE)
   await expect(page.getByText("Echo: Tell me")).toBeVisible() // mid-reply
 
-  // Reload while the backend is still generating: the page rejoins the run.
-  const rejoin = page.waitForResponse(
-    (r) =>
-      r.url().endsWith(`/api/chats/${chat.id}/stream`) && r.status() === 200
-  )
+  // Reload while the backend is still generating: nothing rejoins on its own.
+  let rejoins = 0
+  page.on("request", (r) => {
+    if (r.url().endsWith(`/api/chats/${chat.id}/stream`)) rejoins++
+  })
   await page.reload()
-  await rejoin
+  await expect(page.getByText("A reply is being generated.")).toBeVisible()
+  expect(rejoins).toBe(0)
+  await expectSendingDisabled(page)
 
-  // The reply finishes in place, once, with no error or Retry.
-  await expect(page.getByText(`Echo: ${LONG_MESSAGE}`)).toBeVisible()
-  await expect(page.getByText(`Echo: ${LONG_MESSAGE}`)).toHaveCount(1)
+  // Reconnect replays the reply and follows it to the end, once.
+  await page.getByRole("button", { name: "Reconnect" }).click()
+  await expect(page.getByText(`Echo: ${LONGER_MESSAGE}`)).toBeVisible({
+    timeout: 15_000,
+  })
+  await expect(page.getByText(`Echo: ${LONGER_MESSAGE}`)).toHaveCount(1)
+  await expect(page.getByRole("button", { name: "Reconnect" })).toBeHidden()
   await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
 })
+
+for (const [name, cut] of [
+  // The stream ends early, cleanly (no finish).
+  [
+    "a cut-off reconnect",
+    {
+      status: 200,
+      headers: { "x-vercel-ai-ui-message-stream": "v1" },
+      contentType: "text/event-stream",
+      body: 'data: {"type": "start"}\n\n',
+    },
+  ],
+  ["a failed reconnect", { status: 502, body: "Bad gateway" }],
+] as const) {
+  test(`offers to reconnect again after ${name}`, async ({ page, request }) => {
+    const chat = await createChat(request, { title: uniquePrefix() })
+    await page.goto(`/chats/${chat.id}`)
+    await send(page, LONGER_MESSAGE)
+    await expect(page.getByText("Echo: Tell me")).toBeVisible()
+    await page.reload()
+
+    // The first reconnect is cut while the run goes on.
+    await page.route(streamUrl(chat.id), (route) => route.fulfill(cut), {
+      times: 1,
+    })
+    await page.getByRole("button", { name: "Reconnect" }).click()
+    await expect(
+      page.getByText("Connection lost. The reply is still being generated.")
+    ).toBeVisible()
+    await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
+    await expectSendingDisabled(page)
+
+    // The next one gets the whole reply.
+    await page.getByRole("button", { name: "Reconnect" }).click()
+    await expect(page.getByText(`Echo: ${LONGER_MESSAGE}`)).toBeVisible({
+      timeout: 15_000,
+    })
+    await expect(page.getByText("Connection lost.")).toBeHidden()
+  })
+}
 
 test("starts a new chat", async ({ page }) => {
   await page.goto("/")

@@ -5,8 +5,8 @@ TanStack Start + AI SDK frontend, Postgres and Redis.
 
 What it has now:
 
-- Resumable streaming: replies run in the background, so a reload or a lost
-  connection rejoins the reply where it is.
+- Resumable streaming: replies run in the background, so after a reload or a
+  lost connection, Reconnect rejoins the reply where it is.
 - AI SDK UI message streams with text, reasoning and tool-call parts, and a
   chat UI that renders them.
 - Any `init_chat_model` model or OpenAI/Anthropic-compatible gateway; a fake
@@ -23,8 +23,9 @@ What it has now:
   (`app/agent/ui_stream.py`), so a late reader gets the same stream as the
   first one.
 - `GET /chats/{chat_id}/stream` rejoins: it replays the events, then follows
-  live. 204 when there is no run in progress. The frontend calls it (useChat's
-  `resume`) when a chat loads with `active_run_id` set.
+  live. 204 when there is no run in progress. The frontend never rejoins on
+  its own: a chat with `active_run_id` set and no stream in this tab shows
+  Reconnect (`chat.resumeStream()`), and sending is off until the run ends.
 - The worker renews a heartbeat (`run:{id}:alive`) every second. If it is
   gone, the worker died: readers end the stream as interrupted, and the next
   read of the chat clears its `active_run_id`. The UI then shows Retry.

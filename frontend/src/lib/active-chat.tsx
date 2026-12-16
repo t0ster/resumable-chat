@@ -45,7 +45,7 @@ export function ActiveChatProvider({
         id,
         messages,
         transport: new DefaultChatTransport({
-          // POST /api/chats sends; useChat's resume rejoins a run in
+          // POST /api/chats sends; resumeStream (Reconnect) rejoins a run in
           // progress at GET /api/chats/{id}/stream.
           api: "/api/chats",
           // The backend has the history: send only the new message. Retry
@@ -57,8 +57,8 @@ export function ActiveChatProvider({
           fetch: async (input, init) => {
             const response = await fetch(input, init)
             if (init?.method === "GET") {
-              // Rejoin: 204 means the run ended after the page loaded it.
-              // Reload the chat for its reply (or Retry if none was saved).
+              // Rejoin: 204 means the run has ended. Reload the chat for its
+              // reply (or Retry if none was saved).
               if (response.status === 204) void router.invalidate()
               return response
             }
@@ -87,6 +87,9 @@ export function ActiveChatProvider({
           // the backend has: the reply, the run still going, or no reply.
           void router.invalidate()
         },
+        // A request that failed before streaming (a rejoin GET's 502, say)
+        // ends without onFinish: reload the chat the same way.
+        onError: () => void router.invalidate(),
       })
       current.current = chat
       return chat
