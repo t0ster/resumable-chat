@@ -19,11 +19,16 @@ test("sends a message and shows the streamed reply", async ({
 }) => {
   const chat = await createChat(request, { title: uniquePrefix() })
   await page.goto(`/chats/${chat.id}`)
+  const chatLoads = countChatLoads(page, chat.id)
 
   await send(page, "Hi there")
 
   await expect(page.getByText("Hi there", { exact: true })).toBeVisible()
   await expect(page.getByText("Echo: Hi there")).toBeVisible()
+  // The streamed reply is kept as is: the chat (every message) is not
+  // fetched again. Time for a reload, had there been one.
+  await page.waitForTimeout(1000)
+  expect(chatLoads()).toBe(0)
   // Saved: the turn is still there after a reload.
   await page.reload()
   await expect(page.getByText("Hi there", { exact: true })).toBeVisible()
@@ -58,6 +63,17 @@ test("shows a failed reply with a retry", async ({ page, request }) => {
   await expect(page.getByText("Echo: [fail-once] Hi")).toBeVisible()
 })
 
+/** Counts from now on the browser's GET /api/chats/{id} (the whole chat). */
+function countChatLoads(page: Page, chatId: string): () => number {
+  let count = 0
+  page.on("request", (r) => {
+    if (r.method() === "GET" && r.url().endsWith(`/api/chats/${chatId}`)) {
+      count++
+    }
+  })
+  return () => count
+}
+
 // Long enough (word by word) to interrupt mid-reply.
 const LONG_MESSAGE = `Tell me ${"more and ".repeat(30)}more`
 
@@ -82,7 +98,10 @@ test("shows an interrupted reply with a retry", async ({ page, request }) => {
   await expect(page.getByText(`Echo: ${LONG_MESSAGE}`)).toBeVisible()
 })
 
-test("recovers a reply whose stream was cut off", async ({ page, request }) => {
+test("reconnects to a reply that ended while the stream was cut", async ({
+  page,
+  request,
+}) => {
   const chat = await createChat(request, { title: uniquePrefix() })
   await page.goto(`/chats/${chat.id}`)
   // The connection drops mid-reply (no finish, no error) while the backend
@@ -101,9 +120,40 @@ test("recovers a reply whose stream was cut off", async ({ page, request }) => {
 
   await send(page, "Cut off")
 
+  // Nothing is fetched on its own, and whether the run goes on is unknown.
+  await expect(page.getByText("Connection lost.")).toBeVisible()
+  await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
+  await expectSendingDisabled(page)
+  // The run has ended: the reconnect gets a 204, then the chat once.
+  const chatLoads = countChatLoads(page, chat.id)
+  await page.getByRole("button", { name: "Reconnect" }).click()
   await expect(page.getByText("Echo: Cut off")).toBeVisible()
   await expect(page.getByText("Cut off", { exact: true })).toHaveCount(1)
+  await expect(page.getByText("Connection lost.")).toBeHidden()
   await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
+  expect(chatLoads()).toBe(1)
+})
+
+test("shows an interrupted reply after reconnecting", async ({
+  page,
+  request,
+}) => {
+  const chat = await createChat(request, { title: uniquePrefix() })
+  await page.goto(`/chats/${chat.id}`)
+  await send(page, LONGER_MESSAGE)
+  await expect(page.getByText("Echo: Tell me")).toBeVisible()
+  await page.reload()
+  await expect(page.getByText("A reply is being generated.")).toBeVisible()
+
+  // The run ends without a reply while nobody follows it.
+  await interruptRun(request, chat.id)
+  await page.getByRole("button", { name: "Reconnect" }).click()
+
+  await expect(page.getByText("The reply was interrupted.")).toBeVisible()
+  await page.getByRole("button", { name: "Retry" }).click()
+  await expect(page.getByText(`Echo: ${LONGER_MESSAGE}`)).toBeVisible({
+    timeout: 15_000,
+  })
 })
 
 // Long enough to reload and reconnect, more than once, mid-reply.
@@ -170,9 +220,7 @@ for (const [name, cut] of [
       times: 1,
     })
     await page.getByRole("button", { name: "Reconnect" }).click()
-    await expect(
-      page.getByText("Connection lost. The reply is still being generated.")
-    ).toBeVisible()
+    await expect(page.getByText("Connection lost.")).toBeVisible()
     await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
     await expectSendingDisabled(page)
 

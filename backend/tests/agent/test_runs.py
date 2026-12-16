@@ -40,7 +40,10 @@ async def test_shutdown_lets_running_reply_finish(
     model.gate.set()
     await asyncio.wait_for(shutdown, timeout=5)
 
-    assert parse_sse((await request).text)[-2:] == [{"type": "finish"}, DONE]
+    assert parse_sse((await request).text)[-2:] == [
+        {"type": "finish", "finishReason": "stop"},
+        DONE,
+    ]
     chat = await get_chat(client, chat_id)
     assert chat["active_run_id"] is None
     assert chat["messages"][-1]["parts"][-1]["text"] == "Hello"

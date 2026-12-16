@@ -24,8 +24,10 @@ What it has now:
   first one.
 - `GET /chats/{chat_id}/stream` rejoins: it replays the events, then follows
   live. 204 when there is no run in progress. The frontend never rejoins on
-  its own: a chat with `active_run_id` set and no stream in this tab shows
-  Reconnect (`chat.resumeStream()`), and sending is off until the run ends.
+  its own: a chat loaded with `active_run_id` set, or whose stream was cut
+  (no `finish` part, a network error, a 5xx), shows Reconnect
+  (`chat.resumeStream()`), and sending is off meanwhile. Only a 204 fetches
+  the chat again; after a reply the streamed messages are kept as they are.
 - The worker renews a heartbeat (`run:{id}:alive`) every second. If it is
   gone, the worker died: readers end the stream as interrupted, and the next
   read of the chat clears its `active_run_id`. The UI then shows Retry.

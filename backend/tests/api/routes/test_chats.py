@@ -60,7 +60,7 @@ async def test_reply_streams_and_is_saved(
         {"type": "text-delta", "id": "1", "delta": " there"},
         {"type": "text-end", "id": "1"},
         {"type": "finish-step"},
-        {"type": "finish"},
+        {"type": "finish", "finishReason": "stop"},
         DONE,
     ]
     # Reloading the chat gives the message useChat built from the stream.
@@ -134,7 +134,10 @@ async def test_message_during_run_conflicts(
 
     assert r.status_code == 409
     model.gate.set()
-    assert parse_sse((await first).text)[-2:] == [{"type": "finish"}, DONE]
+    assert parse_sse((await first).text)[-2:] == [
+        {"type": "finish", "finishReason": "stop"},
+        DONE,
+    ]
 
 
 async def test_stream_holds_no_db_connection(
@@ -158,7 +161,10 @@ async def test_stream_holds_no_db_connection(
 
     assert pool.checkedout() == 0
     model.gate.set()
-    assert parse_sse((await request).text)[-2:] == [{"type": "finish"}, DONE]
+    assert parse_sse((await request).text)[-2:] == [
+        {"type": "finish", "finishReason": "stop"},
+        DONE,
+    ]
 
 
 async def test_model_error_ends_stream_and_releases_chat(

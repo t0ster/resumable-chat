@@ -110,7 +110,10 @@ class UIMessageStream:
         return []
 
     def finish(self) -> list[Part]:
-        return [*self._start(), *self._end_step(), {"type": "finish"}]
+        # finishReason tells the client a reply that ended from one whose
+        # stream was cut (no finish part), as AI SDK's own streams do.
+        finish = {"type": "finish", "finishReason": "stop"}
+        return [*self._start(), *self._end_step(), finish]
 
     def abort(self) -> list[Part]:
         return [*self._start(), *self._end_step(), {"type": "abort"}]
