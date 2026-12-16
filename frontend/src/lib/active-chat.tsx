@@ -45,7 +45,7 @@ export function ActiveChatProvider({
         id,
         messages,
         transport: new DefaultChatTransport({
-          api: `/api/chats/${id}/runs/stream`,
+          api: "/api/chats",
           // The backend has the history: send only the new message. Retry
           // (regenerate) resends the last user message with its id, and the
           // backend's thread replaces it rather than adding another.

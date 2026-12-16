@@ -64,14 +64,16 @@ class ChatsPublic(SQLModel):
     next_cursor: str | None
 
 
-class RunCreate(BaseModel):
-    """Body of POST /chats/{id}/runs/stream: what useChat's default transport
-    sends (`id`, `messages`, `trigger`, `messageId`; extra fields ignored).
+class ChatRequest(BaseModel):
+    """Body of POST /chats: what useChat's default transport sends (`id`,
+    `messages`, `trigger`, `messageId`; extra fields ignored).
 
-    Only the last message is used: the new user message. The rest of the
-    history is already in the chat's thread.
+    `id` is the chat's id, picked by the client. Only the last message is
+    used: the new user message. The rest of the history is already in the
+    chat's thread.
     """
 
+    id: uuid.UUID
     messages: list[UIMessage] = Field(min_length=1)
 
 

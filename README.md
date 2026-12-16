@@ -43,9 +43,13 @@ Docs: http://localhost:8000/docs
 | GET | `/api/v1/chats` | done |
 | GET | `/api/v1/chats/{chat_id}` | done |
 | POST | `/api/v1/private/chats` | done, `ENVIRONMENT=local` only (e2e test data) |
-| POST | `/api/v1/chats/{chat_id}/runs/stream` | done |
-| GET | `/api/v1/chats/{chat_id}/runs/{run_id}/stream` | todo |
-| POST | `/api/v1/chats/{chat_id}/runs/{run_id}/cancel` | todo |
+| POST | `/api/v1/chats` | done |
+| GET | `/api/v1/chats/{chat_id}/stream` | todo |
+| DELETE | `/api/v1/chats/{chat_id}/stream` (cancel) | todo |
+
+The stream endpoints are the shape AI SDK's `DefaultChatTransport` expects
+(`api: "/api/chats"`: it POSTs there and rejoins at `{api}/{chatId}/stream`).
+The frontend proxies `/api/*` to `/api/v1/*`.
 
 ### `GET /api/v1/chats`
 
@@ -90,11 +94,12 @@ Docs: http://localhost:8000/docs
   expired, the worker died. The endpoint clears
   `active_run_id` (only if that run is still the active one) and returns `null`.
 
-### `POST /api/v1/chats/{chat_id}/runs/stream`
+### `POST /api/v1/chats`
 
 Body: what useChat's default transport sends (`{id, messages, trigger,
-messageId}`); only the last message is used and must be a user message with
-text parts (422 otherwise). The rest of the history is already in the thread.
+messageId}`). `id` is the chat id (a UUID, picked by the client). Only the
+last message is used and must be a user message with text parts (422
+otherwise). The rest of the history is already in the thread.
 A chat that does not exist yet is created (untitled), like the LangGraph
 Agent Server's `if_not_exists: "create"`. 409 if the chat has a live run.
 
@@ -218,7 +223,7 @@ bun run build && PORT=3000 bun run start   # production: Nitro server in .output
   new-chat page can move to its own URL mid-reply. One chat at a time: opening
   another starts a fresh `Chat` from its loader; a reply left behind keeps
   streaming in the background and the run goes on.
-- `/chats/new` makes the chat id with `crypto.randomUUID()`; the backend
+- `/chats/new` makes the chat id with `uuid` (v4); the backend
   creates the chat on the first message. Once that request returns 200 (the
   chat exists), the provider `navigate`s to `/chats/{id}` (replace) while the
   reply streams.
@@ -227,11 +232,10 @@ bun run build && PORT=3000 bun run start   # production: Nitro server in .output
   `bubble`), Reasoning and Tool (`trace`, `code-block`), Prompt Input
   (`input-group`). Assistant text is markdown via Streamdown. 404 and 422
   render "Chat not found" / "Invalid chat id".
-- Sending: a `DefaultChatTransport` posts to
-  `/api/chats/{id}/runs/stream`, with only the new message (the backend has
-  the history). Enter sends, Shift+Enter adds a line. When the reply ends (or
-  fails) the loader reloads; its saved messages replace useChat's whenever
-  nothing is streaming. A failed reply shows its error and a Retry
+- Sending: a `DefaultChatTransport` (`api: "/api/chats"`) posts only the new
+  message (the backend has the history). Enter sends, Shift+Enter adds a
+  line. When the reply ends (or fails) the loader reloads; its saved
+  messages replace useChat's whenever nothing is streaming. A failed reply shows its error and a Retry
   (`regenerate`, which resends the same user message).
 - A run this page did not start (`active_run_id` set on load: another tab, or
   a reload mid-reply) shows "Generating a reply", disables sending, and the

@@ -3,7 +3,9 @@
 import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
+import pytest
 from httpx import AsyncClient
 from langchain_core.messages import AIMessageChunk
 from sqlalchemy import QueuePool
@@ -23,6 +25,8 @@ from tests.helpers import (
     wait_for_runs,
     wait_until,
 )
+
+USER_MESSAGE = {"id": "u1", "role": "user", "parts": [{"type": "text", "text": "Hi"}]}
 
 
 async def test_reply_streams_and_is_saved(
@@ -177,6 +181,34 @@ async def test_model_error_ends_stream_and_releases_chat(
 async def test_unknown_chat(client: AsyncClient) -> None:
     r = await client.get(f"{API}/chats/{uuid.uuid4()}")
     assert r.status_code == 404
+
+
+async def test_first_message_creates_chat(
+    client: AsyncClient, model: ScriptedChatModel
+) -> None:
+    """useChat picks the id of a new chat: the first message creates it."""
+    model.replies = [[AIMessageChunk(content="Hello")]]
+    chat_id = uuid.uuid4()
+
+    r = await send_message(client, chat_id)
+    await wait_for_runs()
+
+    assert r.status_code == 200
+    chat = await get_chat(client, chat_id)
+    assert [m["role"] for m in chat["messages"]] == ["user", "assistant"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"messages": [USER_MESSAGE]},  # no chat id
+        {"id": "not-a-uuid", "messages": [USER_MESSAGE]},
+        {"id": str(uuid.uuid4()), "messages": []},
+    ],
+)
+async def test_bad_request_body(client: AsyncClient, body: dict[str, Any]) -> None:
+    r = await client.post(f"{API}/chats", json=body)
+    assert r.status_code == 422
 
 
 async def test_run_of_dead_worker_is_released(
