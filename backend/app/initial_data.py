@@ -8,10 +8,10 @@ logger = logging.getLogger(__name__)
 
 
 async def main() -> None:
-    logger.info("Creating tables")
+    logger.info("Creating checkpoint tables")
     await init_db()
     await engine.dispose()
-    logger.info("Tables created")
+    logger.info("Checkpoint tables created")
 
 
 if __name__ == "__main__":

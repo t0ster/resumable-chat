@@ -58,7 +58,7 @@ docker compose up -d          # Postgres + Redis
 
 cd backend
 uv sync
-uv run bash scripts/prestart.sh   # creates the tables
+uv run bash scripts/prestart.sh   # migrates (alembic upgrade head)
 uv run fastapi dev app/main.py    # API docs: http://localhost:8000/docs
 
 cd frontend
@@ -66,6 +66,11 @@ bun install
 cp .env.example .env              # BACKEND_URL
 bun run dev                       # http://localhost:3000
 ```
+
+Migrations live in `backend/app/alembic/versions/`. After changing
+`app/models.py`: `uv run alembic revision --autogenerate -m "..."`, review
+the file, then `uv run alembic upgrade head`. A database created before
+Alembic (by `create_all`) needs `uv run alembic stamp 58b02372cd59` once.
 
 ## API
 
@@ -116,4 +121,3 @@ message adds a reasoning block, `[fail-once]` fails its first try.
 - Auth and chat ownership
 - Background workers outside the API process
 - RAG
-- Alembic migrations (tables come from `create_all` for now)
