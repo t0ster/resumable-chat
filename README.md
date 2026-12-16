@@ -45,7 +45,7 @@ What it has now:
   `/api/v1/*` (`BACKEND_URL`), streams included.
 - Tests: pytest against real Postgres and Redis, Playwright e2e with a fake
   model (`LLM_MODEL=echo`).
-- Infra: AWS CDK in `infra/aws-cdk/`. CI deploys `main` to LocalStack.
+- Infra: AWS CDK in `infra/aws-cdk-ecs/`. CI deploys `main` to LocalStack.
 
 ## Run locally
 
