@@ -3,7 +3,6 @@
 import asyncio
 import json
 import uuid
-from collections.abc import Callable
 from typing import Any
 
 from httpx import AsyncClient, Response
@@ -67,11 +66,3 @@ def parse_sse(text: str) -> list[Any]:
 async def wait_for_runs() -> None:
     """Wait for every background run to finish."""
     await asyncio.wait_for(asyncio.gather(*runs.RUN_TASKS), timeout=5)
-
-
-async def wait_until(condition: Callable[[], bool]) -> None:
-    async def poll() -> None:
-        while not condition():
-            await asyncio.sleep(0.01)
-
-    await asyncio.wait_for(poll(), timeout=5)
