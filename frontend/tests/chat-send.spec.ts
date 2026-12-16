@@ -106,6 +106,27 @@ test("recovers a reply whose stream was cut off", async ({ page, request }) => {
   await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
 })
 
+test("rejoins a reply after a reload", async ({ page, request }) => {
+  const chat = await createChat(request, { title: uniquePrefix() })
+  await page.goto(`/chats/${chat.id}`)
+
+  await send(page, LONG_MESSAGE)
+  await expect(page.getByText("Echo: Tell me")).toBeVisible() // mid-reply
+
+  // Reload while the backend is still generating: the page rejoins the run.
+  const rejoin = page.waitForResponse(
+    (r) =>
+      r.url().endsWith(`/api/chats/${chat.id}/stream`) && r.status() === 200
+  )
+  await page.reload()
+  await rejoin
+
+  // The reply finishes in place, once, with no error or Retry.
+  await expect(page.getByText(`Echo: ${LONG_MESSAGE}`)).toBeVisible()
+  await expect(page.getByText(`Echo: ${LONG_MESSAGE}`)).toHaveCount(1)
+  await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
+})
+
 test("starts a new chat", async ({ page }) => {
   await page.goto("/")
   await page.getByRole("link", { name: "New chat" }).click()
