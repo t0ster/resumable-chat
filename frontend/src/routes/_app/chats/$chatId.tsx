@@ -3,10 +3,10 @@ import type {
   ErrorComponentProps,
   NotFoundRouteProps,
 } from "@tanstack/react-router"
-import { useEffect, useRef } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useChat } from "@ai-sdk/react"
 import { CircleAlertIcon, MessageSquareOffIcon } from "lucide-react"
-import type { ChatNotFoundData } from "@/lib/chats"
+import type { Chat, ChatNotFoundData } from "@/lib/chats"
 import { fetchChat } from "@/lib/chats"
 import { useActiveChat } from "@/lib/active-chat"
 import { ChatLayout, ChatView } from "@/components/chat-view"
@@ -34,18 +34,52 @@ export const Route = createFileRoute("/_app/chats/$chatId")({
 
 function ChatPage() {
   const data = Route.useLoaderData()
+  // Keyed: the route's component is kept across chats, its state must not be.
+  return <ChatPageContent key={data.id} data={data} />
+}
+
+function ChatPageContent({ data }: { data: Chat }) {
   // Kept in the layout: a reply started on /chats/new keeps streaming here.
   const chat = useActiveChat().getChat(data.id, data.messages)
-  // A run this tab is not streaming (another tab, or before a reload):
-  // rejoin it, replayed from the start. Only when the loader saw one: a new
-  // or idle chat has nothing to rejoin.
-  const { setMessages, status } = useChat({
-    chat,
-    resume: data.active_run_id !== null,
-  })
+  const { setMessages, status, resumeStream } = useChat({ chat })
   const busy = status === "submitted" || status === "streaming"
-  // Until the rejoin starts streaming: shown as pending, sending disabled.
-  const otherRun = !busy && data.active_run_id !== null
+
+  // A run this tab is not streaming (another tab, a reload mid-reply, or a
+  // stream that was cut): never rejoined on its own. The user reconnects,
+  // which replays the reply from the start (GET /api/chats/{id}/stream).
+  // `stale`: the loader data from before the last stream ended or the last
+  // reconnect; every stream end reloads the chat (active-chat.tsx), so until
+  // that lands, whether the run is still going is unknown.
+  const [stale, setStale] = useState<typeof data | null>(null)
+  // This page has streamed or tried to: a run still going is then a lost
+  // connection, not one found on load.
+  const [lost, setLost] = useState(false)
+  const latest = useRef(data)
+  latest.current = data
+  const wasBusy = useRef(false)
+  useEffect(() => {
+    if (busy) {
+      wasBusy.current = true
+      setLost(true)
+    } else if (wasBusy.current) {
+      wasBusy.current = false
+      setStale(latest.current)
+    }
+  }, [busy])
+  const run =
+    busy || data.active_run_id === null
+      ? undefined
+      : {
+          lost,
+          onReconnect:
+            stale === data
+              ? undefined
+              : () => {
+                  setStale(data)
+                  setLost(true)
+                  void resumeStream()
+                },
+        }
   // The chat keeps its own messages once created: take the saved ones
   // whenever the loader reloads, unless a reply is streaming.
   const synced = useRef(data.messages)
@@ -55,7 +89,7 @@ function ChatPage() {
     setMessages(data.messages)
   }, [busy, data.messages, setMessages])
 
-  return <ChatView chat={chat} data={data} otherRun={otherRun} />
+  return <ChatView chat={chat} data={data} run={run} />
 }
 
 function ChatPending() {
