@@ -23,7 +23,6 @@ from tests.helpers import (
     parse_sse,
     send_message,
     wait_for_runs,
-    wait_until,
 )
 
 USER_MESSAGE = {"id": "u1", "role": "user", "parts": [{"type": "text", "text": "Hi"}]}
@@ -108,7 +107,7 @@ async def test_run_survives_client_disconnect(
     chat_id = await create_chat(client)
 
     request = asyncio.create_task(send_message(client, chat_id))
-    await wait_until(lambda: bool(model.calls))
+    await model.wait_until_paused()
     chat = await get_chat(client, chat_id)
     assert chat["active_run_id"] is not None
     assert [m["id"] for m in chat["messages"]] == ["u1"]
@@ -129,7 +128,7 @@ async def test_message_during_run_conflicts(
     model.replies = [[AIMessageChunk(content="Hel"), AIMessageChunk(content="lo")]]
     chat_id = await create_chat(client)
     first = asyncio.create_task(send_message(client, chat_id))
-    await wait_until(lambda: bool(model.calls))
+    await model.wait_until_paused()
 
     r = await send_message(client, chat_id, message_id="u2")
 
@@ -155,7 +154,7 @@ async def test_stream_holds_no_db_connection(
     assert pool.checkedout() == 0
 
     request = asyncio.create_task(send_message(client, chat_id))
-    await wait_until(lambda: bool(model.calls))  # streaming, mid-reply
+    await model.wait_until_paused()  # streaming, mid-reply
 
     assert pool.checkedout() == 0
     model.gate.set()
@@ -222,7 +221,7 @@ async def test_rejoin_replays_and_follows_the_run(
     # The first message creates the chat and starts the reply; this request
     # streams in the background.
     post = asyncio.create_task(send_message(client, chat_id))
-    await wait_until(lambda: bool(model.calls))  # the model is now at the gate
+    await model.wait_until_paused()
 
     # Join mid-reply, then let the reply finish while the rejoin is reading.
     rejoin = asyncio.create_task(client.get(f"{API}/chats/{chat_id}/stream"))

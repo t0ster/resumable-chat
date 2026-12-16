@@ -13,7 +13,6 @@ from tests.helpers import (
     get_chat,
     parse_sse,
     send_message,
-    wait_until,
 )
 
 
@@ -38,7 +37,7 @@ async def test_interrupt_run(client: AsyncClient, model: ScriptedChatModel) -> N
     url = f"{settings.API_V1_STR}/private/chats/{chat_id}/run/interrupt"
     assert (await client.post(url)).status_code == 404
     request = asyncio.create_task(send_message(client, chat_id))
-    await wait_until(lambda: bool(model.calls))
+    await model.wait_until_paused()
 
     r = await client.post(url)
 

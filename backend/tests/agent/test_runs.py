@@ -16,7 +16,6 @@ from tests.helpers import (
     get_chat,
     parse_sse,
     send_message,
-    wait_until,
 )
 
 
@@ -33,7 +32,7 @@ async def test_shutdown_lets_running_reply_finish(
     await lifespan.__aenter__()
     chat_id = await create_chat(client)
     request = asyncio.create_task(send_message(client, chat_id))
-    await wait_until(lambda: bool(model.calls))
+    await model.wait_until_paused()
 
     shutdown = asyncio.create_task(lifespan.__aexit__(None, None, None))
     await asyncio.sleep(0.2)
