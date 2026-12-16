@@ -211,6 +211,36 @@ async def test_bad_request_body(client: AsyncClient, body: dict[str, Any]) -> No
     assert r.status_code == 422
 
 
+async def test_rejoin_replays_and_follows_the_run(
+    client: AsyncClient, model: ScriptedChatModel
+) -> None:
+    # The reply: "Hel", then the model waits for the gate, then "lo".
+    model.gate = asyncio.Event()
+    model.replies = [[AIMessageChunk(content="Hel"), AIMessageChunk(content="lo")]]
+    chat_id = uuid.uuid4()  # picked by the client, like useChat does
+
+    # The first message creates the chat and starts the reply; this request
+    # streams in the background.
+    post = asyncio.create_task(send_message(client, chat_id))
+    await wait_until(lambda: bool(model.calls))  # the model is now at the gate
+
+    # Join mid-reply, then let the reply finish while the rejoin is reading.
+    rejoin = asyncio.create_task(client.get(f"{API}/chats/{chat_id}/stream"))
+    await asyncio.sleep(0.1)  # time for the rejoin to attach to the run
+    model.gate.set()
+
+    r = await rejoin
+    assert r.status_code == 200
+    assert r.headers["x-vercel-ai-ui-message-stream"] == "v1"
+    # The rejoin got the whole reply, the same as the request that started it.
+    assert parse_sse(r.text) == parse_sse((await post).text)
+
+    # Once the run has ended, there is nothing to rejoin.
+    await wait_for_runs()
+    r = await client.get(f"{API}/chats/{chat_id}/stream")
+    assert r.status_code == 204
+
+
 async def test_run_of_dead_worker_is_released(
     client: AsyncClient, db: AsyncSession
 ) -> None:

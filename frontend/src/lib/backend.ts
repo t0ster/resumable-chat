@@ -6,7 +6,7 @@ const REQUEST_HEADERS = ["accept", "content-type", "last-event-id"]
 const RESPONSE_HEADERS = [
   "content-type",
   "cache-control",
-  // AI SDK UI message streams (POST /chats).
+  // AI SDK UI message streams (POST /chats, GET /chats/{id}/stream).
   "x-vercel-ai-ui-message-stream",
   "x-accel-buffering",
 ]

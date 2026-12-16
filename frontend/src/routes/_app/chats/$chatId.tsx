@@ -34,13 +34,17 @@ export const Route = createFileRoute("/_app/chats/$chatId")({
 
 function ChatPage() {
   const data = Route.useLoaderData()
-  const router = useRouter()
   // Kept in the layout: a reply started on /chats/new keeps streaming here.
   const chat = useActiveChat().getChat(data.id, data.messages)
-  const { setMessages, status } = useChat({ chat })
+  // A run this tab is not streaming (another tab, or before a reload):
+  // rejoin it, replayed from the start. Only when the loader saw one: a new
+  // or idle chat has nothing to rejoin.
+  const { setMessages, status } = useChat({
+    chat,
+    resume: data.active_run_id !== null,
+  })
   const busy = status === "submitted" || status === "streaming"
-  // A run this tab did not start (another tab, or before a reload).
-  // Joining its stream is not implemented yet: poll the chat until it ends.
+  // Until the rejoin starts streaming: shown as pending, sending disabled.
   const otherRun = !busy && data.active_run_id !== null
   // The chat keeps its own messages once created: take the saved ones
   // whenever the loader reloads, unless a reply is streaming.
@@ -50,11 +54,6 @@ function ChatPage() {
     synced.current = data.messages
     setMessages(data.messages)
   }, [busy, data.messages, setMessages])
-  useEffect(() => {
-    if (!otherRun) return
-    const timer = setInterval(() => void router.invalidate(), 2000)
-    return () => clearInterval(timer)
-  }, [otherRun, router])
 
   return <ChatView chat={chat} data={data} otherRun={otherRun} />
 }

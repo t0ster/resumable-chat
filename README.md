@@ -20,8 +20,8 @@ client can disconnect and rejoin the stream. Layout follows
   | `run:{id}:alive` | heartbeat, renewed every second by the worker | `RUN_HEARTBEAT_TTL_SECONDS` |
   | `run:{id}:cancel` | cancel request, checked by the worker every second | deleted when the run ends |
 
-  Joining a run reads `run:{id}`: missing means expired or unknown (404, the
-  client refetches the chat); its `chat_id` must match the URL.
+  No URL has a run id: a chat has at most one run in progress, found from
+  `active_run_id`. The run id only shows in the stream's `metadata` event.
 
 ## Run locally
 
@@ -44,7 +44,7 @@ Docs: http://localhost:8000/docs
 | GET | `/api/v1/chats/{chat_id}` | done |
 | POST | `/api/v1/private/chats` | done, `ENVIRONMENT=local` only (e2e test data) |
 | POST | `/api/v1/chats` | done |
-| GET | `/api/v1/chats/{chat_id}/stream` | todo |
+| GET | `/api/v1/chats/{chat_id}/stream` | done |
 | DELETE | `/api/v1/chats/{chat_id}/stream` (cancel) | todo |
 
 The stream endpoints are the shape AI SDK's `DefaultChatTransport` expects
@@ -89,7 +89,8 @@ The frontend proxies `/api/*` to `/api/v1/*`.
   turn (AI → tool results → AI) becomes one `UIMessage` with the first AI
   message's id; tool calls become `dynamic-tool` parts with their results.
   During a run it includes the new user message but not the reply in progress.
-- `active_run_id` set means a run is generating: join its stream.
+- `active_run_id` set means a run is generating: rejoin it with
+  `GET /chats/{chat_id}/stream`.
 - If a run is marked active but its heartbeat key (`run:{id}:alive`) has
   expired, the worker died. The endpoint clears
   `active_run_id` (only if that run is still the active one) and returns `null`.
@@ -139,7 +140,19 @@ data: null
   `active_run_id` is cleared (only if still this run) and the Redis keys get
   `RUN_STREAM_TTL_SECONDS`.
 - A process that dies mid-run leaves the chat to the stale-run check of
-  `GET /chats/{chat_id}`.
+  `GET /chats/{chat_id}` and `GET /chats/{chat_id}/stream`.
+
+### `GET /api/v1/chats/{chat_id}/stream`
+
+Rejoins the chat's run in progress (useChat's `resume`): the same UI message
+stream as the `POST`, replayed from `run:{id}:events`' start, then live until
+the run ends. Several readers can follow one run.
+
+- 204 if the chat has no run in progress, including one that has finished or
+  whose worker died (the same stale-run check as `GET /chats/{chat_id}`).
+- 404 if the chat does not exist.
+- A run that ends while the rejoin starts is still replayed to its end: its
+  events outlive it by `RUN_STREAM_TTL_SECONDS`.
 
 ## Tests
 
@@ -238,10 +251,11 @@ bun run build && PORT=3000 bun run start   # production: Nitro server in .output
   messages replace useChat's whenever nothing is streaming. A failed reply shows its error and a Retry
   (`regenerate`, which resends the same user message).
 - A run this page did not start (`active_run_id` set on load: another tab, or
-  a reload mid-reply) shows "Generating a reply", disables sending, and the
-  chat reloads every 2 s until the run ends: joining the stream needs the
-  join endpoint (this also applies when you come back to a chat whose reply
-  this tab left streaming).
+  a reload mid-reply) is rejoined: `useChat`'s `resume` is on while the loaded
+  chat has `active_run_id`, so it calls `GET /api/chats/{id}/stream`, which
+  replays the reply from the start and follows it. Until that streams, it
+  shows "Generating a reply" and sending is disabled. A 204 (the run ended
+  after the page loaded) reloads the chat. Idle chats make no rejoin request.
 - The sidebar reloads its first page when a send's request returns 200 and
   when a reply ends, and puts it on top of the chats already loaded (no
   duplicates; "Load more" keeps its cursor), so new and updated chats move up.

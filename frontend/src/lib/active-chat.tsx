@@ -45,6 +45,8 @@ export function ActiveChatProvider({
         id,
         messages,
         transport: new DefaultChatTransport({
+          // POST /api/chats sends; useChat's resume rejoins a run in
+          // progress at GET /api/chats/{id}/stream.
           api: "/api/chats",
           // The backend has the history: send only the new message. Retry
           // (regenerate) resends the last user message with its id, and the
@@ -54,6 +56,12 @@ export function ActiveChatProvider({
           }),
           fetch: async (input, init) => {
             const response = await fetch(input, init)
+            if (init?.method === "GET") {
+              // Rejoin: 204 means the run ended after the page loaded it.
+              // Reload the chat for its reply (or Retry if none was saved).
+              if (response.status === 204) void router.invalidate()
+              return response
+            }
             if (response.ok) {
               // The backend has created the chat (or bumped updated_at).
               setChatsVersion((v) => v + 1)

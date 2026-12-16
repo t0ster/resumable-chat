@@ -2,7 +2,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from app import crud
 from app.agent import runs
@@ -59,7 +59,7 @@ async def read_chat(
     `messages` is the chat's LangGraph thread state (its latest checkpoint) as
     AI SDK UIMessages. During a run it includes the new user message but not
     the reply being generated: if `active_run_id` is set, the client joins
-    `GET /chats/{chat_id}/runs/{active_run_id}/stream` to replay and follow it.
+    `GET /chats/{chat_id}/stream` to replay and follow it.
     """
     chat = await crud.get_chat(session=session, chat_id=chat_id)
     if not chat:
@@ -124,6 +124,41 @@ async def create_chat_stream(
     # FastAPI keeps yield dependencies open until the response has streamed:
     # close the session now, so the transaction opened
     # doesn't hold a pooled connection for the whole reply.
+    await session.close()
+    return StreamingResponse(
+        to_ui_message_sse(runs.read_events(redis, run_id)),
+        media_type="text/event-stream",
+        headers=UI_MESSAGE_STREAM_HEADERS,
+    )
+
+
+@router.get(
+    "/{chat_id}/stream",
+    response_class=StreamingResponse,
+    responses={
+        200: {"content": {"text/event-stream": {}}},
+        204: {"description": "Chat has no run in progress"},
+        404: {"description": "Chat not found"},
+    },
+)
+async def read_chat_stream(
+    session: SessionDep, redis: RedisDep, chat_id: uuid.UUID
+) -> Response:
+    """
+    Rejoin the chat's run in progress: its whole reply so far, then live
+    until it ends, as an AI SDK UI message stream.
+
+    204 if there is none (what useChat's `resume` expects).
+    """
+    chat = await crud.get_chat(session=session, chat_id=chat_id)
+    if not chat:
+        raise HTTPException(status_code=404, detail="Chat not found")
+    run_id = await crud.resolve_active_run(session=session, redis=redis, chat=chat)
+    if run_id is None:
+        return Response(status_code=204)
+    # As in create_chat_stream: don't hold a pooled connection while streaming.
+    # A run that ends from here on still has its events (RUN_STREAM_TTL_SECONDS):
+    # they are replayed up to the end.
     await session.close()
     return StreamingResponse(
         to_ui_message_sse(runs.read_events(redis, run_id)),
