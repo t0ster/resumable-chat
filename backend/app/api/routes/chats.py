@@ -13,9 +13,9 @@ from app.models import (
     ChatCursor,
     ChatDetailPublic,
     ChatPublic,
+    ChatRequest,
     ChatsPublic,
     InvalidCursorError,
-    RunCreate,
 )
 
 router = APIRouter(prefix="/chats", tags=["chats"])
@@ -79,35 +79,35 @@ async def read_chat(
 
 
 @router.post(
-    "/{chat_id}/runs/stream",
+    "",
     response_class=StreamingResponse,
     responses={
         200: {"content": {"text/event-stream": {}}},
         409: {"description": "Chat already has a run in progress"},
     },
 )
-async def create_run_stream(
+async def create_chat_stream(
     session: SessionDep,
     session_factory: SessionFactoryDep,
     redis: RedisDep,
     graph: GraphDep,
-    chat_id: uuid.UUID,
-    run_in: RunCreate,
+    body: ChatRequest,
 ) -> StreamingResponse:
     """
     Send a user message and stream the reply as an AI SDK UI message stream.
 
-    The body is useChat's request; only its last message (the new user
-    message) is used. A chat that does not exist yet is created. The reply is
-    generated in the background: closing this response does not stop it, and
-    `GET /chats/{chat_id}` shows it as `active_run_id` until it ends.
+    The body is useChat's default request: `id` is the chat's id, and only
+    the last message (the new user message) is used. A chat that does not
+    exist yet is created. The reply is generated in the background: closing
+    this response does not stop it, and `GET /chats/{chat_id}` shows it as
+    `active_run_id` until it ends.
     """
     try:
-        message = to_human_message(run_in.messages[-1])
+        message = to_human_message(body.messages[-1])
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     # useChat picks the chat id on the client: the first message creates it.
-    chat = await crud.get_or_create_chat(session=session, chat_id=chat_id)
+    chat = await crud.get_or_create_chat(session=session, chat_id=body.id)
     if await crud.resolve_active_run(session=session, redis=redis, chat=chat):
         raise HTTPException(status_code=409, detail="Chat has a run in progress")
     try:

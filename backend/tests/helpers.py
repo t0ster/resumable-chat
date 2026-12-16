@@ -38,7 +38,7 @@ async def send_message(
 ) -> Response:
     """POST what useChat's default transport sends; returns the whole stream."""
     return await client.post(
-        f"{API}/chats/{chat_id}/runs/stream",
+        f"{API}/chats",
         json={
             "id": str(chat_id),
             "trigger": trigger,

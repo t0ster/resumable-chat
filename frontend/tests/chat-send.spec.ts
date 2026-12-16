@@ -87,7 +87,9 @@ test("recovers a reply whose stream was cut off", async ({ page, request }) => {
   await page.goto(`/chats/${chat.id}`)
   // The connection drops mid-reply (no finish, no error) while the backend
   // goes on to save the reply.
-  await page.route("**/runs/stream", async (route) => {
+  await page.route("**/api/chats", async (route) => {
+    // Only the send: GET /api/chats (the chat list) passes through.
+    if (route.request().method() !== "POST") return route.fallback()
     const response = await route.fetch()
     const body = await response.text()
     const cut = body.indexOf('"type": "text-delta"')
