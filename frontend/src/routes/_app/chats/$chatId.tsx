@@ -3,12 +3,12 @@ import type {
   ErrorComponentProps,
   NotFoundRouteProps,
 } from "@tanstack/react-router"
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import { useChat } from "@ai-sdk/react"
 import { CircleAlertIcon, MessageSquareOffIcon } from "lucide-react"
 import type { Chat, ChatNotFoundData } from "@/lib/chats"
 import { fetchChat } from "@/lib/chats"
-import { useActiveChat } from "@/lib/active-chat"
+import { useActiveChat, useStreamEnd } from "@/lib/active-chat"
 import { ChatLayout, ChatView } from "@/components/chat-view"
 import { Button } from "@/components/ui/button"
 import {
@@ -40,56 +40,53 @@ function ChatPage() {
 
 function ChatPageContent({ data }: { data: Chat }) {
   // Kept in the layout: a reply started on /chats/new keeps streaming here.
+  // Its messages come from this first load only: after that, what useChat
+  // streamed is the truth, and the chat is never reloaded after a reply.
   const chat = useActiveChat().getChat(data.id, data.messages)
   const { setMessages, status, resumeStream } = useChat({ chat })
   const busy = status === "submitted" || status === "streaming"
 
   // A run this tab is not streaming (another tab, a reload mid-reply, or a
-  // stream that was cut): never rejoined on its own. The user reconnects,
-  // which replays the reply from the start (GET /api/chats/{id}/stream).
-  // `stale`: the loader data from before the last stream ended or the last
-  // reconnect; every stream end reloads the chat (active-chat.tsx), so until
-  // that lands, whether the run is still going is unknown.
-  const [stale, setStale] = useState<typeof data | null>(null)
-  // This page has streamed or tried to: a run still going is then a lost
-  // connection, not one found on load.
-  const [lost, setLost] = useState(false)
-  const latest = useRef(data)
-  latest.current = data
-  const wasBusy = useRef(false)
-  useEffect(() => {
-    if (busy) {
-      wasBusy.current = true
-      setLost(true)
-    } else if (wasBusy.current) {
-      wasBusy.current = false
-      setStale(latest.current)
-    }
-  }, [busy])
-  const run =
-    busy || data.active_run_id === null
-      ? undefined
-      : {
-          lost,
-          onReconnect:
-            stale === data
-              ? undefined
-              : () => {
-                  setStale(data)
-                  setLost(true)
-                  void resumeStream()
-                },
-        }
-  // The chat keeps its own messages once created: take the saved ones
-  // whenever the loader reloads, unless a reply is streaming.
-  const synced = useRef(data.messages)
-  useEffect(() => {
-    if (busy || synced.current === data.messages) return
-    synced.current = data.messages
-    setMessages(data.messages)
-  }, [busy, data.messages, setMessages])
+  // cut stream) is never rejoined on its own: the user reconnects, which
+  // replays the reply from the start (GET /api/chats/{id}/stream).
+  // - active: found on load. lost: this tab's stream of it was cut, so it
+  //   may have ended. checking: a reconnect or its 204 follow-up is pending.
+  const [run, setRun] = useState<"none" | "active" | "lost" | "checking">(
+    data.active_run_id === null ? "none" : "active"
+  )
+  useStreamEnd(chat, (end) => {
+    if (end === "lost") return setRun("lost")
+    if (end !== "gone") return setRun("none")
+    // The run ended while nobody followed it: fetch the chat once, for its
+    // saved reply (or none: then it shows as interrupted, with Retry).
+    setRun("checking")
+    fetchChat(data.id).then(
+      (saved) => {
+        setMessages(saved.messages)
+        setRun(saved.active_run_id === null ? "none" : "active")
+      },
+      () => setRun("lost")
+    )
+  })
+  const reconnect = () => {
+    setRun("checking")
+    void resumeStream()
+  }
 
-  return <ChatView chat={chat} data={data} run={run} />
+  return (
+    <ChatView
+      chat={chat}
+      data={data}
+      run={
+        busy || run === "none"
+          ? undefined
+          : {
+              lost: run === "lost",
+              onReconnect: run === "checking" ? undefined : reconnect,
+            }
+      }
+    />
+  )
 }
 
 function ChatPending() {

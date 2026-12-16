@@ -46,9 +46,9 @@ import {
 const INTERRUPTED_TEXT = "The reply was interrupted."
 
 /**
- * A run this tab is not streaming. `lost`: this tab's stream of it was cut
- * (else it was found on load). `onReconnect` rejoins it; unset while the
- * chat reloads and it is not known yet whether the run is still going.
+ * A run this tab is not streaming. `lost`: this tab's stream of it was cut,
+ * so it may have ended (else it was found on load). `onReconnect` rejoins
+ * it; unset while a reconnect is pending.
  */
 export type ActiveRun = { lost: boolean; onReconnect?: () => void }
 
@@ -253,9 +253,7 @@ function RunNotice({
   return (
     <div className="flex items-center gap-2 text-sm text-muted-foreground">
       <span className="min-w-0 flex-1">
-        {lost
-          ? "Connection lost. The reply is still being generated."
-          : "A reply is being generated."}
+        {lost ? "Connection lost." : "A reply is being generated."}
       </span>
       <Button variant="outline" size="sm" onClick={onReconnect}>
         Reconnect

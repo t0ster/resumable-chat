@@ -62,7 +62,7 @@ def test_tool_call_turn() -> None:
         {"type": "text-delta", "id": "0", "delta": "It is sunny."},
         {"type": "text-end", "id": "0"},
         {"type": "finish-step"},
-        {"type": "finish"},
+        {"type": "finish", "finishReason": "stop"},
     ]
 
 
@@ -107,7 +107,7 @@ def test_whole_message_and_tool_error() -> None:
             "errorText": "boom",
             "dynamic": True,
         },
-        {"type": "finish"},
+        {"type": "finish", "finishReason": "stop"},
     ]
 
 

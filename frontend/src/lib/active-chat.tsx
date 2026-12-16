@@ -2,6 +2,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -28,6 +29,53 @@ type ActiveChatContextValue = {
 }
 
 const ActiveChatContext = createContext<ActiveChatContextValue | null>(null)
+
+/**
+ * How a chat's stream (a send or a reconnect) ended. Nothing reloads the
+ * chat afterwards: the messages useChat built are the truth.
+ * - `finished`: the reply is complete (a `finish` part with finishReason).
+ * - `failed`: the run ended without a reply (an `error` part), or the
+ *   backend refused the request: useChat shows the error, with Retry.
+ * - `lost`: the connection went (no `finish`, a network error, a 5xx), or
+ *   the chat has a run in progress (409): whether it is still going is not
+ *   known until a reconnect.
+ * - `gone`: a reconnect found no run in progress (204).
+ */
+export type StreamEnd = "finished" | "failed" | "lost" | "gone"
+
+const endListeners = new WeakMap<
+  UIChat<UIMessage>,
+  Set<(end: StreamEnd) => void>
+>()
+
+function emitEnd(chat: UIChat<UIMessage>, end: StreamEnd) {
+  for (const listener of endListeners.get(chat) ?? []) listener(end)
+}
+
+/** Calls `onEnd` each time one of the chat's streams ends. */
+export function useStreamEnd(
+  chat: UIChat<UIMessage>,
+  onEnd: (end: StreamEnd) => void
+) {
+  const latest = useRef(onEnd)
+  latest.current = onEnd
+  useEffect(() => {
+    const listener = (end: StreamEnd) => latest.current(end)
+    const listeners = endListeners.get(chat) ?? new Set()
+    endListeners.set(chat, listeners)
+    listeners.add(listener)
+    return () => void listeners.delete(listener)
+  }, [chat])
+}
+
+function errorEnd(error: Error): StreamEnd {
+  if ("statusCode" in error && typeof error.statusCode === "number") {
+    const status = error.statusCode
+    return status >= 500 || status === 409 ? "lost" : "failed"
+  }
+  // fetch's network errors; an `error` part in the stream is a plain Error.
+  return error instanceof TypeError ? "lost" : "failed"
+}
 
 export function ActiveChatProvider({
   children,
@@ -57,9 +105,8 @@ export function ActiveChatProvider({
           fetch: async (input, init) => {
             const response = await fetch(input, init)
             if (init?.method === "GET") {
-              // Rejoin: 204 means the run has ended. Reload the chat for its
-              // reply (or Retry if none was saved).
-              if (response.status === 204) void router.invalidate()
+              // Reconnect: 204 means the run has ended (useChat just stops).
+              if (response.status === 204) emitEnd(chat, "gone")
               return response
             }
             if (response.ok) {
@@ -80,16 +127,20 @@ export function ActiveChatProvider({
             return response
           },
         }),
-        onFinish: () => {
+        onFinish: ({ finishReason, isError }) => {
+          // Errors were reported by onError (called first).
+          if (isError) return
+          if (finishReason === undefined) return emitEnd(chat, "lost")
+          // The backend bumped the chat's updated_at.
           setChatsVersion((v) => v + 1)
-          // Reload the chat: updated_at, and active_run_id now cleared. A
-          // stream that just stopped (connection lost) is replaced by what
-          // the backend has: the reply, the run still going, or no reply.
-          void router.invalidate()
+          emitEnd(chat, "finished")
         },
-        // A request that failed before streaming (a rejoin GET's 502, say)
-        // ends without onFinish: reload the chat the same way.
-        onError: () => void router.invalidate(),
+        // Also for requests that fail before streaming (no onFinish then).
+        onError: (error) => {
+          const end = errorEnd(error)
+          if (end === "failed") setChatsVersion((v) => v + 1)
+          emitEnd(chat, end)
+        },
       })
       current.current = chat
       return chat
