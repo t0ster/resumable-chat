@@ -47,7 +47,7 @@ const INTERRUPTED_TEXT = "The reply was interrupted."
 
 /**
  * A run this tab is not streaming. `lost`: this tab's stream of it was cut,
- * so it may have ended (else it was found on load). `onReconnect` rejoins
+ * so it may have ended (else the chat, fetched after a 204, has another). `onReconnect` rejoins
  * it; unset while a reconnect is pending.
  */
 export type ActiveRun = { lost: boolean; onReconnect?: () => void }

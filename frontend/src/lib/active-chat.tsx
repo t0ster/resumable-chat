@@ -94,7 +94,7 @@ export function ActiveChatProvider({
         id,
         messages,
         transport: new DefaultChatTransport({
-          // POST /api/chats sends; resumeStream (Reconnect) rejoins a run in
+          // POST /api/chats sends; resumeStream (on open, or Reconnect) rejoins a run in
           // progress at GET /api/chats/{id}/stream.
           api: "/api/chats",
           // The backend has the history: send only the new message. Retry
