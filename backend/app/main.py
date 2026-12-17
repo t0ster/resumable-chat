@@ -7,12 +7,14 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from psycopg.rows import dict_row
 from psycopg_pool import AsyncConnectionPool
 from starlette.middleware.cors import CORSMiddleware
+from starlette.middleware.sessions import SessionMiddleware
 
 from app.agent.graph import build_graph
 from app.agent.runs import drain_runs
 from app.api.main import api_router
 from app.core.config import settings
 from app.core.db import engine
+from app.core.oauth import OAUTH_STATE_COOKIE, OAUTH_STATE_MAX_AGE
 from app.core.redis import redis_client
 
 
@@ -52,5 +54,15 @@ if settings.all_cors_origins:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+# Holds Authlib's OAuth state between /oauth/google/login and its callback.
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=settings.SECRET_KEY.get_secret_value(),
+    session_cookie=OAUTH_STATE_COOKIE,
+    max_age=OAUTH_STATE_MAX_AGE,
+    same_site="lax",
+    https_only=settings.COOKIE_SECURE,
+)
 
 app.include_router(api_router, prefix=settings.API_V1_STR)

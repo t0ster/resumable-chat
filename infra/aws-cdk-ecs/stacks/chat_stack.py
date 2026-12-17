@@ -167,6 +167,15 @@ class ChatStack(cdk.Stack):
             self, "LlmSecret", llm.secret_name
         )
 
+        # Signs session cookies (backend SECRET_KEY); generated once.
+        session_secret = secretsmanager.Secret(
+            self,
+            "SessionSecret",
+            generate_secret_string=secretsmanager.SecretStringGenerator(
+                password_length=48, exclude_punctuation=True
+            ),
+        )
+
         backend_task = ecs.FargateTaskDefinition(
             self,
             "BackendTask",
@@ -205,6 +214,7 @@ class ChatStack(cdk.Stack):
                 ),
                 "LLM_API_KEY": ecs.Secret.from_secrets_manager(llm_secret, "api_key"),
                 "LLM_BASE_URL": ecs.Secret.from_secrets_manager(llm_secret, "base_url"),
+                "SECRET_KEY": ecs.Secret.from_secrets_manager(session_secret),
             },
             health_check=ecs.HealthCheck(
                 command=[
