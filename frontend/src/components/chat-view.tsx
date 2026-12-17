@@ -47,15 +47,16 @@ const INTERRUPTED_TEXT = "The reply was interrupted."
 
 /**
  * A run this tab is not streaming. `lost`: this tab's stream of it was cut,
- * so it may have ended (else it was found on load). `onReconnect` rejoins
- * it; unset while a reconnect is pending.
+ * so it may have ended (else the chat, fetched after a 204, has another).
+ * `onReconnect` is unset while a reconnect is pending.
  */
 export type ActiveRun = { lost: boolean; onReconnect?: () => void }
 
 /**
- * Messages and composer for one chat. While `run` is set, sending and Retry
- * are off: the backend would refuse a message during a run (409).
+ * While `run` is set, sending and Retry are off: the backend would refuse a
+ * message during a run (409).
  */
+
 export function ChatView({
   chat,
   data,
@@ -183,7 +184,6 @@ export function ChatLayout({
   )
 }
 
-/** Message input: Enter sends, Shift+Enter adds a line. */
 function Composer({
   disabled = false,
   onSend,

@@ -23,8 +23,6 @@ BACKEND_PORT = 8000
 
 @dataclass(frozen=True)
 class LlmConfig:
-    """Which model the backend calls, and with which key."""
-
     # Name of a Secrets Manager secret created outside this stack, so it
     # outlives the stack. JSON with both keys present (ECS won't start a task
     # if one is missing):
@@ -42,8 +40,6 @@ class LlmConfig:
 
 @dataclass(frozen=True)
 class AuthConfig:
-    """Google sign-in: the OAuth client, and where browsers reach the app."""
-
     # Name of a Secrets Manager secret created outside this stack, JSON:
     #   {"client_id": "...", "client_secret": "..."}
     google_secret_name: str
@@ -54,8 +50,6 @@ class AuthConfig:
 
 
 class ChatStack(cdk.Stack):
-    """Everything the app needs, deployed as one CloudFormation stack."""
-
     def __init__(
         self,
         scope: Construct,
@@ -71,8 +65,6 @@ class ChatStack(cdk.Stack):
 
         self.vpc = ec2.Vpc(self, "Vpc", max_azs=2, nat_gateways=1)
 
-        # --- Postgres (L2 construct) ----------------------------------------
-
         self.db = rds.DatabaseInstance(
             self,
             "Database",
@@ -84,7 +76,6 @@ class ChatStack(cdk.Stack):
             ),
             vpc=self.vpc,
             database_name="app",
-            # Secrets Manager secret with username, password, host, port, dbname.
             # No URL delimiters in the password: the backend builds its DB URL
             # from it unescaped (a "," reads as a second host).
             credentials=rds.Credentials.from_generated_secret(
@@ -97,8 +88,6 @@ class ChatStack(cdk.Stack):
             storage_encrypted=True,
             backup_retention=cdk.Duration.days(7),
         )
-
-        # --- Redis (L1 constructs: ElastiCache has no stable L2) ------------
 
         self.cache_sg = ec2.SecurityGroup(self, "CacheSecurityGroup", vpc=self.vpc)
 
@@ -130,12 +119,9 @@ class ChatStack(cdk.Stack):
             transit_encryption_enabled=False,
         )
 
-        # --- Images (built by the CDK CLI on deploy) -------------------------
+        # `-c cpu_arch=arm64` e.g. for LocalStack on an arm64 host, which runs
+        # the tasks as containers on its own Docker.
 
-        # Built from each Dockerfile and pushed to the bootstrap ECR repo,
-        # tagged with a hash of the build context. x86 (Fargate's default)
-        # unless `-c cpu_arch=arm64`, e.g. for LocalStack on an arm64 host,
-        # which runs the tasks as containers on its own Docker.
         cpu_arch = self.node.try_get_context("cpu_arch") or "x86_64"
         if cpu_arch == "arm64":
             image_platform = ecr_assets.Platform.LINUX_ARM64
@@ -165,17 +151,11 @@ class ChatStack(cdk.Stack):
             platform=image_platform,
         )
 
-        # --- ECS cluster -----------------------------------------------------
-
         self.cluster = ecs.Cluster(self, "Cluster", vpc=self.vpc)
 
-        # Private DNS zone, so services find each other by name
-        # (backend.resumable-chat.local).
         namespace = servicediscovery.PrivateDnsNamespace(
             self, "Namespace", name="resumable-chat.local", vpc=self.vpc
         )
-
-        # --- Backend service (Fargate, private) ------------------------------
 
         llm_secret = secretsmanager.Secret.from_secret_name_v2(
             self, "LlmSecret", llm.secret_name
@@ -271,33 +251,25 @@ class ChatStack(cdk.Stack):
             cluster=self.cluster,
             task_definition=backend_task,
             desired_count=1,
-            # On a failed deploy, roll back to the last working task definition.
             circuit_breaker=ecs.DeploymentCircuitBreaker(rollback=True),
             # Start the new task before stopping the old one.
             min_healthy_percent=100,
-            # Lets you open a shell in the container (aws ecs execute-command).
             enable_execute_command=True,
             cloud_map_options=ecs.CloudMapOptions(
                 cloud_map_namespace=namespace, name="backend"
             ),
         )
 
-        # Security groups: anything inside the VPC may reach Postgres and Redis.
         vpc_peer = ec2.Peer.ipv4(self.vpc.vpc_cidr_block)
         self.db.connections.allow_default_port_from(vpc_peer)
         self.cache_sg.connections.allow_from(vpc_peer, ec2.Port.tcp(6379))
 
-        # --- Frontend service + ALB (L3 pattern) -----------------------------
-
-        # The backend's Cloud Map DNS name: <service>.<namespace>.
         assert self.backend_service.cloud_map_service is not None
         backend_url = (
             f"http://{self.backend_service.cloud_map_service.service_name}"
             f".{namespace.namespace_name}:{BACKEND_PORT}"
         )
 
-        # One construct: ALB, listener on :80, target group, Fargate service,
-        # task definition, log group and security groups, wired together.
         frontend = ecs_patterns.ApplicationLoadBalancedFargateService(
             self,
             "Frontend",
@@ -334,7 +306,6 @@ class ChatStack(cdk.Stack):
         )
         frontend.target_group.configure_health_check(path="/")
 
-        # The backend accepts traffic only from the frontend.
         self.backend_service.connections.allow_from(
             frontend.service, ec2.Port.tcp(BACKEND_PORT)
         )

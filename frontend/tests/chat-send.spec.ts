@@ -18,8 +18,15 @@ test("sends a message and shows the streamed reply", async ({
   request,
 }) => {
   const chat = await createChat(request, { title: uniquePrefix() })
-  await page.goto(`/chats/${chat.id}`)
   const chatLoads = countChatLoads(page, chat.id)
+  // Opening the chat rejoins its run: none (204), so nothing more is fetched.
+  const rejoin = page.waitForResponse(
+    (r) =>
+      r.url().endsWith(`/api/chats/${chat.id}/stream`) && r.status() === 204
+  )
+  await page.goto(`/chats/${chat.id}`)
+  await rejoin
+  const loadsOnOpen = chatLoads()
 
   await send(page, "Hi there")
 
@@ -28,8 +35,7 @@ test("sends a message and shows the streamed reply", async ({
   // The streamed reply is kept as is: the chat (every message) is not
   // fetched again. Time for a reload, had there been one.
   await page.waitForTimeout(1000)
-  expect(chatLoads()).toBe(0)
-  // Saved: the turn is still there after a reload.
+  expect(chatLoads()).toBe(loadsOnOpen)
   await page.reload()
   await expect(page.getByText("Hi there", { exact: true })).toBeVisible()
   await expect(page.getByText("Echo: Hi there")).toBeVisible()
@@ -56,7 +62,6 @@ test("shows a failed reply with a retry", async ({ page, request }) => {
   await page.getByRole("button", { name: "Retry" }).click()
   await expect(page.getByText("Echo: [fail-once] Hi")).toBeVisible()
   await expect(page.getByText("An error occurred.")).toBeHidden()
-  // The retry resent the same message instead of adding another.
   await expect(page.getByText("[fail-once] Hi", { exact: true })).toHaveCount(1)
   await page.reload()
   await expect(page.getByText("[fail-once] Hi", { exact: true })).toHaveCount(1)
@@ -87,7 +92,6 @@ test("shows an interrupted reply with a retry", async ({ page, request }) => {
   await interruptRun(request, chat.id)
 
   await expect(page.getByText("The reply was interrupted.")).toBeVisible()
-  // Not saved: after a reload it shows the same way.
   await page.reload()
   await expect(page.getByText("The reply was interrupted.")).toBeVisible()
   await page.getByRole("button", { name: "Retry" }).click()
@@ -120,7 +124,6 @@ test("reconnects to a reply that ended while the stream was cut", async ({
 
   await send(page, "Cut off")
 
-  // Nothing is fetched on its own, and whether the run goes on is unknown.
   await expect(page.getByText("Connection lost.")).toBeVisible()
   await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
   await expectSendingDisabled(page)
@@ -143,11 +146,9 @@ test("shows an interrupted reply after reconnecting", async ({
   await send(page, LONGER_MESSAGE)
   await expect(page.getByText("Echo: Tell me")).toBeVisible()
   await page.reload()
-  await expect(page.getByText("A reply is being generated.")).toBeVisible()
-
-  // The run ends without a reply while nobody follows it.
+  // Rejoined on open; the run then ends without a reply.
+  await expect(page.getByText("Echo: Tell me")).toBeVisible()
   await interruptRun(request, chat.id)
-  await page.getByRole("button", { name: "Reconnect" }).click()
 
   await expect(page.getByText("The reply was interrupted.")).toBeVisible()
   await page.getByRole("button", { name: "Retry" }).click()
@@ -159,7 +160,6 @@ test("shows an interrupted reply after reconnecting", async ({
 // Long enough to reload and reconnect, more than once, mid-reply.
 const LONGER_MESSAGE = `Tell me ${"more and ".repeat(100)}more`
 
-/** Sending is off during a run (the backend would answer 409). */
 async function expectSendingDisabled(page: Page) {
   await page.getByRole("textbox", { name: "Message" }).fill("Another one")
   await expect(page.getByRole("button", { name: "Send" })).toBeDisabled()
@@ -175,24 +175,21 @@ test("reconnects to a reply after a reload", async ({ page, request }) => {
   await send(page, LONGER_MESSAGE)
   await expect(page.getByText("Echo: Tell me")).toBeVisible() // mid-reply
 
-  // Reload while the backend is still generating: nothing rejoins on its own.
+  // Reload while the backend is still generating: the chat rejoins on open,
+  // replays the reply and follows it to the end, once.
   let rejoins = 0
   page.on("request", (r) => {
     if (r.url().endsWith(`/api/chats/${chat.id}/stream`)) rejoins++
   })
   await page.reload()
-  await expect(page.getByText("A reply is being generated.")).toBeVisible()
-  expect(rejoins).toBe(0)
   await expectSendingDisabled(page)
-
-  // Reconnect replays the reply and follows it to the end, once.
-  await page.getByRole("button", { name: "Reconnect" }).click()
   await expect(page.getByText(`Echo: ${LONGER_MESSAGE}`)).toBeVisible({
     timeout: 15_000,
   })
   await expect(page.getByText(`Echo: ${LONGER_MESSAGE}`)).toHaveCount(1)
   await expect(page.getByRole("button", { name: "Reconnect" })).toBeHidden()
   await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
+  expect(rejoins).toBe(1)
 })
 
 for (const [name, cut] of [
@@ -213,18 +210,16 @@ for (const [name, cut] of [
     await page.goto(`/chats/${chat.id}`)
     await send(page, LONGER_MESSAGE)
     await expect(page.getByText("Echo: Tell me")).toBeVisible()
-    await page.reload()
 
-    // The first reconnect is cut while the run goes on.
+    // The rejoin on open is cut while the run goes on.
     await page.route(streamUrl(chat.id), (route) => route.fulfill(cut), {
       times: 1,
     })
-    await page.getByRole("button", { name: "Reconnect" }).click()
+    await page.reload()
     await expect(page.getByText("Connection lost.")).toBeVisible()
     await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
     await expectSendingDisabled(page)
 
-    // The next one gets the whole reply.
     await page.getByRole("button", { name: "Reconnect" }).click()
     await expect(page.getByText(`Echo: ${LONGER_MESSAGE}`)).toBeVisible({
       timeout: 15_000,
@@ -241,8 +236,6 @@ test("starts a new chat", async ({ page }) => {
   const text = `${uniquePrefix()} first message`
   await send(page, text)
 
-  // The chat now exists: the page moves to its URL and the reply keeps
-  // streaming there.
   await expect(page).toHaveURL(/\/chats\/[0-9a-f-]{36}$/)
   await expect(page.getByText(`Echo: ${text}`)).toBeVisible()
   const chatId = new URL(page.url()).pathname.split("/").at(-1)

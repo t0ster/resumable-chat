@@ -16,7 +16,6 @@ export default [
     },
   },
   {
-    // Build and Playwright output
     ignores: [
       ".e2e-build/**",
       "playwright-report/**",

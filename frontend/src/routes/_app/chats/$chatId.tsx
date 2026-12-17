@@ -43,20 +43,25 @@ function ChatPageContent({ data }: { data: Chat }) {
   // Its messages come from this first load only: after that, what useChat
   // streamed is the truth, and the chat is never reloaded after a reply.
   const chat = useActiveChat().getChat(data.id, data.messages)
-  const { setMessages, status, resumeStream } = useChat({ chat })
+  const { setMessages, status, resumeStream } = useChat({
+    chat,
+    resume: true,
+  })
   const busy = status === "submitted" || status === "streaming"
 
-  // A run this tab is not streaming (another tab, a reload mid-reply, or a
-  // cut stream) is never rejoined on its own: the user reconnects, which
-  // replays the reply from the start (GET /api/chats/{id}/stream).
-  // - active: found on load. lost: this tab's stream of it was cut, so it
-  //   may have ended. checking: a reconnect or its 204 follow-up is pending.
+  // A run this tab is not streaming. A cut or failed rejoin is not retried
+  // on its own: the user reconnects.
+  // - lost: this tab's stream of it was cut, so it may have ended.
+  //   active: still going after a 204 (another run). checking: a rejoin or
+  //   its 204 follow-up is pending (on open, the automatic rejoin).
   const [run, setRun] = useState<"none" | "active" | "lost" | "checking">(
-    data.active_run_id === null ? "none" : "active"
+    data.active_run_id === null ? "none" : "checking"
   )
   useStreamEnd(chat, (end) => {
     if (end === "lost") return setRun("lost")
     if (end !== "gone") return setRun("none")
+    // The rejoin on opening an idle chat: nothing to fetch.
+    if (run === "none") return
     // The run ended while nobody followed it: fetch the chat once, for its
     // saved reply (or none: then it shows as interrupted, with Retry).
     setRun("checking")
