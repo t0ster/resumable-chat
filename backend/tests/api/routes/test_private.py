@@ -6,6 +6,7 @@ from langchain_core.messages import AIMessageChunk
 
 from app.agent.ui_stream import INTERRUPTED_TEXT
 from app.core.config import settings
+from app.core.security import SESSION_COOKIE
 from tests.fakes import ScriptedChatModel
 from tests.helpers import (
     DONE,
@@ -47,3 +48,33 @@ async def test_interrupt_run(client: AsyncClient, model: ScriptedChatModel) -> N
         DONE,
     ]
     assert (await get_chat(client, chat_id))["active_run_id"] is None
+
+
+async def test_login_signs_in_as_test_user(client: AsyncClient) -> None:
+    client.cookies.clear()
+    await create_chat_as_other(client)
+
+    r = await client.post(
+        f"{settings.API_V1_STR}/private/login", json={"email": "e2e@example.com"}
+    )
+
+    assert r.status_code == 200
+    assert r.json()["email"] == "e2e@example.com"
+    assert SESSION_COOKIE in r.cookies
+    # Signed in as that user: their (empty) chat list, not the other's.
+    chats = await client.get(f"{settings.API_V1_STR}/chats")
+    assert chats.status_code == 200
+    assert chats.json()["data"] == []
+    # The same email signs in as the same user.
+    again = await client.post(
+        f"{settings.API_V1_STR}/private/login", json={"email": "e2e@example.com"}
+    )
+    assert again.json()["id"] == r.json()["id"]
+
+
+async def create_chat_as_other(client: AsyncClient) -> None:
+    await client.post(
+        f"{settings.API_V1_STR}/private/login", json={"email": "other@example.com"}
+    )
+    await create_chat(client)
+    client.cookies.clear()

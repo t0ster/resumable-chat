@@ -47,6 +47,10 @@ class Settings(BaseSettings):
     # answers 503 while unset.
     GOOGLE_CLIENT_ID: str | None = None
     GOOGLE_CLIENT_SECRET: SecretStr | None = None
+    # OpenID discovery document; the e2e stack points it at a mock server.
+    GOOGLE_DISCOVERY_URL: str = (
+        "https://accounts.google.com/.well-known/openid-configuration"
+    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property

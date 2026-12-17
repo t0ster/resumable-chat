@@ -29,6 +29,17 @@ class User(SQLModel, table=True):
     )
 
 
+class PrivateLogin(SQLModel):
+    email: str = Field(max_length=255)
+    full_name: str | None = Field(default=None, max_length=255)
+
+
+class UserPublic(SQLModel):
+    id: uuid.UUID
+    email: str
+    full_name: str | None
+
+
 class ChatBase(SQLModel):
     title: str | None = Field(default=None, max_length=255)
 

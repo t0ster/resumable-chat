@@ -20,7 +20,6 @@ from starlette.responses import Response
 
 from app.core.config import settings
 
-GOOGLE_DISCOVERY_URL = "https://accounts.google.com/.well-known/openid-configuration"
 # Not "session": that name is our JWT cookie (app.core.security).
 OAUTH_STATE_COOKIE = "oauth_state"
 OAUTH_STATE_MAX_AGE = 600
@@ -37,7 +36,7 @@ google = cast(
             if settings.GOOGLE_CLIENT_SECRET
             else None
         ),
-        server_metadata_url=GOOGLE_DISCOVERY_URL,
+        server_metadata_url=settings.GOOGLE_DISCOVERY_URL,
         client_kwargs={"scope": "openid email profile"},
     ),
 )

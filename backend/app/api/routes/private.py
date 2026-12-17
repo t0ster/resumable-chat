@@ -1,15 +1,32 @@
 import uuid
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 
 from app import crud
 from app.agent import runs
 from app.api.deps import CurrentUser, SessionDep
-from app.models import ChatPublic, PrivateChatCreate
+from app.core.security import set_session_cookie
+from app.models import ChatPublic, PrivateChatCreate, PrivateLogin, UserPublic
 
 # Test-data endpoints, mounted only when ENVIRONMENT=local (see app/api/main.py).
 # The e2e tests create their data through these instead of touching the DB.
 router = APIRouter(prefix="/private", tags=["private"])
+
+
+@router.post("/login")
+async def login(
+    session: SessionDep, response: Response, login_in: PrivateLogin
+) -> UserPublic:
+    """Sign in as a test user without Google: the user for this email
+    (created if new) and the same `session` cookie the Google callback sets."""
+    user = await crud.upsert_google_user(
+        session=session,
+        google_sub=f"private:{login_in.email}",
+        email=login_in.email,
+        full_name=login_in.full_name,
+    )
+    set_session_cookie(response, user.id)
+    return UserPublic.model_validate(user)
 
 
 @router.post("/chats")

@@ -22,3 +22,4 @@ todos.json
 /blob-report/
 /.e2e-build/
 /playwright/.cache/
+/playwright/.auth/
