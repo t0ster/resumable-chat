@@ -11,6 +11,7 @@ import { Chat as UIChat } from "@ai-sdk/react"
 import { DefaultChatTransport } from "ai"
 import type { UIMessage } from "ai"
 import { useRouter } from "@tanstack/react-router"
+import { goToSignIn } from "@/lib/auth"
 
 type ActiveChatContextValue = {
   /**
@@ -104,6 +105,7 @@ export function ActiveChatProvider({
           }),
           fetch: async (input, init) => {
             const response = await fetch(input, init)
+            if (response.status === 401) goToSignIn()
             if (init?.method === "GET") {
               // Reconnect: 204 means the run has ended (useChat just stops).
               if (response.status === 204) emitEnd(chat, "gone")

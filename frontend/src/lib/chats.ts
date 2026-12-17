@@ -1,5 +1,6 @@
-import { notFound } from "@tanstack/react-router"
+import { notFound, redirect } from "@tanstack/react-router"
 import type { UIMessage } from "ai"
+import { UnauthorizedError } from "@/lib/auth"
 import { apiFetch } from "@/lib/backend"
 
 export type ChatSummary = {
@@ -24,6 +25,7 @@ export type ChatList = {
 export async function fetchChats(cursor?: string): Promise<ChatList> {
   const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : ""
   const res = await apiFetch(`/api/chats${query}`)
+  if (res.status === 401) throw new UnauthorizedError()
   if (!res.ok) {
     throw new Error(`Failed to load chats (${res.status})`)
   }
@@ -34,6 +36,8 @@ export type ChatNotFoundData = { reason: "not-found" | "invalid-id" }
 
 export async function fetchChat(chatId: string): Promise<Chat> {
   const res = await apiFetch(`/api/chats/${encodeURIComponent(chatId)}`)
+  // "/" shows the sign-in page.
+  if (res.status === 401) throw redirect({ to: "/" })
   if (res.status === 404) {
     throw notFound({ data: { reason: "not-found" } satisfies ChatNotFoundData })
   }

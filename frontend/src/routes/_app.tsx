@@ -1,18 +1,36 @@
 import { useEffect, useState } from "react"
-import { SquarePenIcon } from "lucide-react"
+import { CircleAlertIcon, LogOutIcon, SquarePenIcon } from "lucide-react"
 import {
   Link,
   Outlet,
   createFileRoute,
+  useLocation,
   useParams,
 } from "@tanstack/react-router"
 import type { ChatList } from "@/lib/chats"
 import { fetchChats } from "@/lib/chats"
 import { ActiveChatProvider, useActiveChat } from "@/lib/active-chat"
+import {
+  SIGN_IN_URL,
+  UnauthorizedError,
+  goToSignIn,
+  signInErrorMessage,
+  signOut,
+} from "@/lib/auth"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card"
 import {
   Sidebar,
   SidebarContent,
+  SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
   SidebarGroupLabel,
@@ -26,20 +44,30 @@ import {
 } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
-// Layout for every page with the chat list in a sidebar.
+// Layout for every page with the chat list in a sidebar; signed out, every
+// page is the sign-in page instead.
 export const Route = createFileRoute("/_app")({
-  loader: () => fetchChats(),
+  loader: async () => {
+    try {
+      return { firstPage: await fetchChats() }
+    } catch (e) {
+      if (e instanceof UnauthorizedError) return { firstPage: null }
+      throw e
+    }
+  },
   // Load once: a reload would drop the pages loaded with "Load more".
   shouldReload: false,
   component: AppLayout,
 })
 
 function AppLayout() {
+  const { firstPage } = Route.useLoaderData()
+  if (!firstPage) return <SignIn />
   return (
     <TooltipProvider>
       <SidebarProvider>
         <ActiveChatProvider>
-          <ChatSidebar />
+          <ChatSidebar firstPage={firstPage} />
           <SidebarInset className="min-w-0">
             <Outlet />
           </SidebarInset>
@@ -49,8 +77,39 @@ function AppLayout() {
   )
 }
 
-function ChatSidebar() {
-  const firstPage = Route.useLoaderData()
+function SignIn() {
+  // Set by the backend's OAuth callback when sign-in fails.
+  const error = signInErrorMessage(
+    useLocation({ select: (l) => (l.search as Record<string, unknown>).error })
+  )
+  return (
+    <main className="flex min-h-svh items-center justify-center p-4">
+      <Card className="w-full max-w-sm">
+        <CardHeader>
+          <CardTitle>Resumable Chat</CardTitle>
+          <CardDescription>Sign in to see your chats.</CardDescription>
+        </CardHeader>
+        {error && (
+          <CardContent>
+            <Alert variant="destructive">
+              <CircleAlertIcon />
+              <AlertTitle>Couldn&apos;t sign you in</AlertTitle>
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          </CardContent>
+        )}
+        <CardFooter>
+          <Button asChild className="w-full">
+            {/* A full page load: the backend redirects to Google. */}
+            <a href={SIGN_IN_URL}>Sign in with Google</a>
+          </Button>
+        </CardFooter>
+      </Card>
+    </main>
+  )
+}
+
+function ChatSidebar({ firstPage }: { firstPage: ChatList }) {
   const { chatId } = useParams({ strict: false })
   const { chatsVersion } = useActiveChat()
   const { chats, hasMore, loading, error, loadMore } = useChatList(
@@ -118,6 +177,16 @@ function ChatSidebar() {
           </SidebarGroupContent>
         </SidebarGroup>
       </SidebarContent>
+      <SidebarFooter>
+        <SidebarMenu>
+          <SidebarMenuItem>
+            <SidebarMenuButton onClick={() => void signOut()}>
+              <LogOutIcon />
+              <span>Sign out</span>
+            </SidebarMenuButton>
+          </SidebarMenuItem>
+        </SidebarMenu>
+      </SidebarFooter>
     </Sidebar>
   )
 }
@@ -140,8 +209,10 @@ function useChatList(firstPage: ChatList, version: number) {
       .then((page) => {
         if (!cancelled) setChats((prev) => mergeOnTop(page.data, prev))
       })
-      // A failed refresh keeps the list as it was.
-      .catch(() => {})
+      .catch((e: unknown) => {
+        if (e instanceof UnauthorizedError) goToSignIn()
+        // Any other failed refresh keeps the list as it was.
+      })
     return () => {
       cancelled = true
     }
@@ -157,6 +228,7 @@ function useChatList(firstPage: ChatList, version: number) {
       setChats((prev) => mergeOnTop(prev, page.data))
       setCursor(page.next_cursor)
     } catch (e) {
+      if (e instanceof UnauthorizedError) return goToSignIn()
       setError(e instanceof Error ? e.message : String(e))
     } finally {
       setLoading(false)
