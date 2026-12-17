@@ -11,6 +11,7 @@ What it has now:
   chat UI that renders them.
 - Any `init_chat_model` model or OpenAI/Anthropic-compatible gateway; a fake
   `echo` model for tests.
+- Google sign-in; each user sees only their own chats.
 - Tests against real Postgres and Redis, Playwright e2e, CI, AWS CDK infra.
 
 ## How resumable streaming works
@@ -53,12 +54,12 @@ What it has now:
 ## Run locally
 
 ```bash
-cp .env.example .env          # set LLM_MODEL and its provider's key
+cp .env.example .env          # LLM_MODEL + key, GOOGLE_CLIENT_ID/SECRET
 docker compose up -d          # Postgres + Redis
 
 cd backend
 uv sync
-uv run bash scripts/prestart.sh   # migrates (alembic upgrade head)
+uv run bash scripts/prestart.sh   # migrations
 uv run fastapi dev app/main.py    # API docs: http://localhost:8000/docs
 
 cd frontend
@@ -67,22 +68,20 @@ cp .env.example .env              # BACKEND_URL
 bun run dev                       # http://localhost:3000
 ```
 
-Migrations live in `backend/app/alembic/versions/`. After changing
-`app/models.py`: `uv run alembic revision --autogenerate -m "..."`, review
-the file, then `uv run alembic upgrade head`. A database created before
-Alembic (by `create_all`) needs `uv run alembic stamp 58b02372cd59` once.
-
 ## API
 
 | Method | Path | |
 | - | - | - |
+| GET | `/api/v1/oauth/google/login` | Sign in with Google; the callback sets the `session` cookie |
+| POST | `/api/v1/logout` | Clear the `session` cookie |
 | GET | `/api/v1/chats` | Chats, most recently updated first; cursor paged (`next_cursor`) |
 | GET | `/api/v1/chats/{chat_id}` | A chat with its saved messages (AI SDK `UIMessage`s) and `active_run_id` |
 | POST | `/api/v1/chats` | Send a message and stream the reply. Body: AI SDK's default `{id, messages, trigger, messageId}`; `id` is the chat id, created if new. 409 during a run |
 | GET | `/api/v1/chats/{chat_id}/stream` | Rejoin the run in progress; 204 if none, 404 if no such chat |
 | DELETE | `/api/v1/chats/{chat_id}/stream` | Cancel the run (todo) |
-| POST | `/api/v1/private/chats` | Create a chat with test data (`ENVIRONMENT=local` only) |
+| POST | `/api/v1/private/login`, `/api/v1/private/chats` | Test sign-in and test data (`ENVIRONMENT=local` only) |
 
+Chat routes need sign-in (401) and only see your chats (404 otherwise).
 The stream endpoints are the shape AI SDK's `DefaultChatTransport` expects
 (`api: "/api/chats"`): responses are UI message streams (SSE,
 `x-vercel-ai-ui-message-stream: v1`). Details are in each route's docstring,
@@ -103,7 +102,8 @@ bun run e2e
 
 `bun run e2e` starts its own backend (:8003) and production frontend
 (:3001) against the local Postgres and Redis, on the database
-`resumable_chat_e2e` and Redis DB 14, both reset on start. To run the whole
+`resumable_chat_e2e` and Redis DB 14, both reset on start, and
+`oidc-provider-mock` (via `uvx`) in place of Google. To run the whole
 stack in Docker instead (as CI does):
 
 ```bash
@@ -118,6 +118,5 @@ message adds a reasoning block, `[fail-once]` fails its first try.
 
 - Cancel a reply (`DELETE /chats/{chat_id}/stream`)
 - Tools in the agent graph
-- Auth and chat ownership
 - Background workers outside the API process
 - RAG
