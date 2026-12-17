@@ -1,6 +1,6 @@
 import aws_cdk as cdk
 
-from stacks.chat_stack import ChatStack, LlmConfig
+from stacks.chat_stack import AuthConfig, ChatStack, LlmConfig
 from stacks.github_oidc_stack import GithubOidcStack
 
 app = cdk.App()
@@ -13,6 +13,11 @@ ChatStack(
         secret_name="resumable-chat/llm",
         model="openai:gpt-6.2-sol",
         model_kwargs={"use_responses_api": True, "store": False},
+    ),
+    auth=AuthConfig(
+        google_secret_name="resumable-chat/google",
+        # LocalStack serves the load balancer on its gateway (:4566, TLS).
+        frontend_host="https://lb-f988f9d2.elb.ls.btsolutions.co:4566",
     ),
     env=env,
 )
