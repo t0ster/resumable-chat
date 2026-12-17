@@ -37,23 +37,33 @@ async def upsert_google_user(
     return user
 
 
-async def get_chat(*, session: AsyncSession, chat_id: uuid.UUID) -> Chat | None:
-    return await session.get(Chat, chat_id)
+async def get_chat(
+    *, session: AsyncSession, chat_id: uuid.UUID, owner_id: uuid.UUID
+) -> Chat | None:
+    """The chat, or None if it doesn't exist or belongs to someone else."""
+    chat = await session.get(Chat, chat_id)
+    return chat if chat is not None and chat.user_id == owner_id else None
 
 
-async def get_or_create_chat(*, session: AsyncSession, chat_id: uuid.UUID) -> Chat:
-    """The chat, created (untitled) if missing. Safe under concurrent calls."""
+async def get_or_create_chat(
+    *, session: AsyncSession, chat_id: uuid.UUID, owner_id: uuid.UUID
+) -> Chat | None:
+    """The chat, created (untitled, owned by owner_id) if missing; None if
+    the id is taken by another user's chat. Safe under concurrent calls."""
     await session.exec(
-        insert(Chat).values(id=chat_id).on_conflict_do_nothing(index_elements=["id"])
+        insert(Chat)
+        .values(id=chat_id, user_id=owner_id)
+        .on_conflict_do_nothing(index_elements=["id"])
     )
     await session.commit()
-    chat = await session.get(Chat, chat_id)
-    assert chat is not None
-    return chat
+    # The row may predate this call: check whose it is.
+    return await get_chat(session=session, chat_id=chat_id, owner_id=owner_id)
 
 
-async def create_chat(*, session: AsyncSession, chat_in: PrivateChatCreate) -> Chat:
-    chat = Chat(title=chat_in.title)
+async def create_chat(
+    *, session: AsyncSession, chat_in: PrivateChatCreate, owner_id: uuid.UUID
+) -> Chat:
+    chat = Chat(title=chat_in.title, user_id=owner_id)
     if chat_in.updated_at is not None:
         chat.updated_at = chat_in.updated_at
     session.add(chat)
@@ -63,13 +73,22 @@ async def create_chat(*, session: AsyncSession, chat_in: PrivateChatCreate) -> C
 
 
 async def list_chats(
-    *, session: AsyncSession, limit: int, cursor: ChatCursor | None = None
+    *,
+    session: AsyncSession,
+    owner_id: uuid.UUID,
+    limit: int,
+    cursor: ChatCursor | None = None,
 ) -> tuple[list[Chat], ChatCursor | None]:
-    """A page of chats, most recently updated first, and the cursor after it.
+    """A page of the user's chats, most recently updated first, and the
+    cursor after it.
 
     The cursor is None on the last page.
     """
-    query = select(Chat).order_by(col(Chat.updated_at).desc(), col(Chat.id).desc())
+    query = (
+        select(Chat)
+        .where(col(Chat.user_id) == owner_id)
+        .order_by(col(Chat.updated_at).desc(), col(Chat.id).desc())
+    )
     if cursor is not None:
         # Rows strictly after the cursor: a row-value comparison, which
         # Postgres answers from the (updated_at, id) index.

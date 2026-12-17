@@ -16,11 +16,14 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
+from app import crud
 from app.agent.graph import ChatGraph, build_graph
 from app.api.deps import get_db, get_graph, get_redis, get_session_factory
 from app.core.config import settings
 from app.main import app
+from app.models import User
 from tests.fakes import ScriptedChatModel
+from tests.helpers import sign_in
 
 # Real Postgres and Redis (dev-infra: `devenv up`), with their own database
 # and Redis DB index so tests never touch the dev server's data.
@@ -104,9 +107,25 @@ async def graph(
 
 
 @pytest.fixture
+async def user(db: AsyncSession) -> User:
+    """The user `client` is signed in as."""
+    return await crud.upsert_google_user(
+        session=db, google_sub="google-user", email="user@example.com", full_name="U"
+    )
+
+
+@pytest.fixture
+async def other_user(db: AsyncSession) -> User:
+    return await crud.upsert_google_user(
+        session=db, google_sub="google-other", email="other@example.com", full_name="O"
+    )
+
+
+@pytest.fixture
 async def client(
-    db: AsyncSession, redis: Redis, graph: ChatGraph
+    db: AsyncSession, redis: Redis, graph: ChatGraph, user: User
 ) -> AsyncGenerator[AsyncClient, None]:
+    """The API, signed in as `user` (a minted session cookie; see sign_in)."""
     app.dependency_overrides[get_db] = lambda: db
     # Run workers open their own sessions, on the test database.
     app.dependency_overrides[get_session_factory] = lambda: (
@@ -119,5 +138,6 @@ async def client(
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as c:
+        sign_in(c, user)
         yield c
     app.dependency_overrides.clear()

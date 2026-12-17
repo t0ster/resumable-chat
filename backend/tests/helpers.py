@@ -9,13 +9,21 @@ from httpx import AsyncClient, Response
 
 from app.agent import runs
 from app.core.config import settings
+from app.core.security import SESSION_COOKIE, create_access_token
+from app.models import User
 
 API = settings.API_V1_STR
 DONE = "[DONE]"
 
 
+def sign_in(client: AsyncClient, user: User) -> None:
+    """Act as `user` from now on: the cookie the Google callback would set."""
+    client.cookies.set(SESSION_COOKIE, create_access_token(user.id))
+
+
 async def create_chat(client: AsyncClient, **fields: Any) -> uuid.UUID:
-    """Create a chat through the dev-only endpoint (as the e2e tests do)."""
+    """Create a chat for the signed-in user through the dev-only endpoint (as
+    the e2e tests do)."""
     r = await client.post(f"{API}/private/chats", json={"title": "Test chat", **fields})
     assert r.status_code == 200
     return uuid.UUID(r.json()["id"])
