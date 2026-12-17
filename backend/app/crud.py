@@ -9,7 +9,32 @@ from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.agent.graph import ChatGraph, thread_config
 from app.core.redis import run_alive_key
-from app.models import Chat, ChatCursor, PrivateChatCreate, get_datetime_utc
+from app.models import Chat, ChatCursor, PrivateChatCreate, User, get_datetime_utc
+
+
+async def get_user(*, session: AsyncSession, user_id: uuid.UUID) -> User | None:
+    return await session.get(User, user_id)
+
+
+async def upsert_google_user(
+    *, session: AsyncSession, google_sub: str, email: str, full_name: str | None
+) -> User:
+    """The user with this Google `sub`, created on first sign-in; email and
+    name are refreshed every time. Safe under concurrent sign-ins."""
+    result = await session.exec(
+        insert(User)
+        .values(google_sub=google_sub, email=email, full_name=full_name)
+        .on_conflict_do_update(
+            index_elements=["google_sub"],
+            set_={"email": email, "full_name": full_name},
+        )
+        .returning(col(User.id))
+    )
+    user_id: uuid.UUID = result.scalar_one()
+    await session.commit()
+    user = await session.get(User, user_id, populate_existing=True)
+    assert user is not None
+    return user
 
 
 async def get_chat(*, session: AsyncSession, chat_id: uuid.UUID) -> Chat | None:

@@ -14,6 +14,21 @@ def get_datetime_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class User(SQLModel, table=True):
+    """Someone who signed in with Google. There are no passwords: Google's
+    `sub` (stable per Google account) is the identity; email and name are
+    copied from the ID token at each sign-in."""
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    google_sub: str = Field(unique=True, max_length=255)
+    email: str = Field(max_length=255)
+    full_name: str | None = Field(default=None, max_length=255)
+    created_at: datetime = Field(
+        default_factory=get_datetime_utc,
+        sa_type=DateTime(timezone=True),
+    )
+
+
 class ChatBase(SQLModel):
     title: str | None = Field(default=None, max_length=255)
 

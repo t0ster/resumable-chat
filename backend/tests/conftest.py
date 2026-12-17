@@ -43,7 +43,7 @@ assert urlsplit(settings.REDIS_URL).path != f"/{TEST_REDIS_DB}", (
 # Every table the app and the checkpointer write to, emptied before each test.
 # checkpoint_migrations and alembic_version are left alone: they record
 # that the schema is set up.
-TABLES = ["chat", "checkpoints", "checkpoint_blobs", "checkpoint_writes"]
+TABLES = ['"user"', "chat", "checkpoints", "checkpoint_blobs", "checkpoint_writes"]
 
 
 @pytest.fixture(scope="session", autouse=True)
