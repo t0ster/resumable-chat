@@ -1,8 +1,6 @@
-from typing import Annotated, Any, Literal, cast
+from typing import Any, Literal
 
 from pydantic import (
-    AnyUrl,
-    BeforeValidator,
     PostgresDsn,
     SecretStr,
     computed_field,
@@ -10,17 +8,6 @@ from pydantic import (
 )
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from typing_extensions import Self
-
-
-def parse_cors(v: Any) -> list[str] | str:
-    if isinstance(v, str) and not v.startswith("["):
-        return [i.strip() for i in v.split(",") if i.strip()]
-    elif isinstance(v, str):
-        return v
-    elif isinstance(v, list):
-        return cast(list[str], v)
-    raise ValueError(v)
-
 
 LOCAL_SECRET_KEY = "changethis-local-only-secret-key-0123456789"
 
@@ -57,17 +44,6 @@ class Settings(BaseSettings):
     def COOKIE_SECURE(self) -> bool:
         """Secure cookies everywhere but local (the dev server is plain http)."""
         return self.ENVIRONMENT != "local"
-
-    BACKEND_CORS_ORIGINS: Annotated[
-        list[AnyUrl] | str, BeforeValidator(parse_cors)
-    ] = []
-
-    @computed_field  # type: ignore[prop-decorator]
-    @property
-    def all_cors_origins(self) -> list[str]:
-        return [str(origin).rstrip("/") for origin in self.BACKEND_CORS_ORIGINS] + [
-            self.FRONTEND_HOST
-        ]
 
     POSTGRES_SERVER: str = "localhost"
     POSTGRES_PORT: int = 5432
