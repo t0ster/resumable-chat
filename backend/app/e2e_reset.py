@@ -1,7 +1,7 @@
 """Drop and recreate the e2e database and flush its Redis DB.
 
 Run before each local e2e run (Playwright starts it with the e2e backend);
-then scripts/prestart.sh creates the tables. Refuses any database whose name
+then scripts/prestart.sh migrates it. Refuses any database whose name
 doesn't end in `_e2e`, so a wrong env var can't wipe the dev database.
 """
 

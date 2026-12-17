@@ -13,7 +13,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlmodel.ext.asyncio.session import AsyncSession
 
 from app.agent.ui_stream import ERROR_TEXT
-from app.models import Chat
+from app.core.security import SESSION_COOKIE
+from app.models import Chat, User
 from tests.fakes import ScriptedChatModel
 from tests.helpers import (
     API,
@@ -22,6 +23,7 @@ from tests.helpers import (
     get_chat,
     parse_sse,
     send_message,
+    sign_in,
     wait_for_runs,
 )
 
@@ -261,7 +263,7 @@ async def test_run_of_dead_worker_is_released(
 
 
 async def test_list_chats_pages_newest_first(
-    client: AsyncClient, db: AsyncSession
+    client: AsyncClient, db: AsyncSession, user: User
 ) -> None:
     """updated_at desc, id desc on ties; any page size gives the same order."""
     t0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -277,7 +279,8 @@ async def test_list_chats_pages_newest_first(
     }
     # Arranged in the database: the API cannot set ids.
     db.add_all(
-        Chat(title=t, id=uuid.UUID(int=n), updated_at=u) for t, (n, u) in rows.items()
+        Chat(title=t, id=uuid.UUID(int=n), updated_at=u, user_id=user.id)
+        for t, (n, u) in rows.items()
     )
     await db.commit()
 
@@ -291,3 +294,59 @@ async def test_list_chats_pages_newest_first(
                 break
             params["cursor"] = page["next_cursor"]
         assert titles == ["E", "D", "C", "G", "B", "A", "F"]
+
+
+async def test_chat_routes_need_sign_in(client: AsyncClient) -> None:
+    chat_id = await create_chat(client)
+    client.cookies.clear()
+
+    for r in [
+        await client.get(f"{API}/chats"),
+        await client.get(f"{API}/chats/{chat_id}"),
+        await client.get(f"{API}/chats/{chat_id}/stream"),
+        await send_message(client, chat_id),
+    ]:
+        assert r.status_code == 401, r.request.url
+
+
+async def test_chat_routes_reject_invalid_session(client: AsyncClient) -> None:
+    client.cookies.set(SESSION_COOKIE, "forged")
+
+    r = await client.get(f"{API}/chats")
+
+    assert r.status_code == 401
+
+
+async def test_other_users_chat_is_not_found(
+    client: AsyncClient, model: ScriptedChatModel, user: User, other_user: User
+) -> None:
+    model.replies = [[AIMessageChunk(content="Mine")]]
+    chat_id = await create_chat(client)
+    await send_message(client, chat_id)
+    await wait_for_runs()
+    sign_in(client, other_user)
+
+    assert (await client.get(f"{API}/chats")).json()["data"] == []
+    for r in [
+        await client.get(f"{API}/chats/{chat_id}"),
+        await client.get(f"{API}/chats/{chat_id}/stream"),
+        await send_message(client, chat_id, text="Let me in"),
+    ]:
+        assert r.status_code == 404, r.request.url
+    # The rejected message never reached the owner's chat.
+    sign_in(client, user)
+    chat = await get_chat(client, chat_id)
+    assert [m["role"] for m in chat["messages"]] == ["user", "assistant"]
+
+
+async def test_list_chats_only_own(
+    client: AsyncClient, user: User, other_user: User
+) -> None:
+    sign_in(client, other_user)
+    await create_chat(client, title="Theirs")
+    sign_in(client, user)
+    mine = await create_chat(client, title="Mine")
+
+    page = (await client.get(f"{API}/chats")).json()
+
+    assert [c["id"] for c in page["data"]] == [str(mine)]

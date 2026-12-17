@@ -14,16 +14,46 @@ def get_datetime_utc() -> datetime:
     return datetime.now(timezone.utc)
 
 
+class User(SQLModel, table=True):
+    """Someone who signed in with Google. There are no passwords: Google's
+    `sub` (stable per Google account) is the identity; email and name are
+    copied from the ID token at each sign-in."""
+
+    id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    google_sub: str = Field(unique=True, max_length=255)
+    email: str = Field(max_length=255)
+    full_name: str | None = Field(default=None, max_length=255)
+    created_at: datetime = Field(
+        default_factory=get_datetime_utc,
+        sa_type=DateTime(timezone=True),
+    )
+
+
+class PrivateLogin(SQLModel):
+    email: str = Field(max_length=255)
+    full_name: str | None = Field(default=None, max_length=255)
+
+
+class UserPublic(SQLModel):
+    id: uuid.UUID
+    email: str
+    full_name: str | None
+
+
 class ChatBase(SQLModel):
     title: str | None = Field(default=None, max_length=255)
 
 
 class Chat(ChatBase, table=True):
-    # Backs GET /chats: keyset paging in (updated_at, id) order.
-    __table_args__ = (Index("ix_chat_updated_at_id", "updated_at", "id"),)
+    # Backs GET /chats: a user's chats, keyset paged in (updated_at, id) order.
+    __table_args__ = (
+        Index("ix_chat_user_id_updated_at_id", "user_id", "updated_at", "id"),
+    )
 
     # Also the LangGraph thread_id: the chat's messages live in the checkpointer.
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
+    # The owner: only they can see or use the chat.
+    user_id: uuid.UUID = Field(foreign_key="user.id", ondelete="CASCADE")
     # Set while a run is generating; the only durable run state. Everything
     # else about a run lives in Redis (run:{id} hash, events, heartbeat).
     # Cleared by the worker when it finishes, or by GET /chats/{id} when the

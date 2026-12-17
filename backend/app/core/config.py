@@ -1,17 +1,15 @@
-from typing import Annotated, Any, Literal, cast
+from typing import Any, Literal
 
-from pydantic import AnyUrl, BeforeValidator, PostgresDsn, SecretStr, computed_field
+from pydantic import (
+    PostgresDsn,
+    SecretStr,
+    computed_field,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing_extensions import Self
 
-
-def parse_cors(v: Any) -> list[str] | str:
-    if isinstance(v, str) and not v.startswith("["):
-        return [i.strip() for i in v.split(",") if i.strip()]
-    elif isinstance(v, str):
-        return v
-    elif isinstance(v, list):
-        return cast(list[str], v)
-    raise ValueError(v)
+LOCAL_SECRET_KEY = "changethis-local-only-secret-key-0123456789"
 
 
 class Settings(BaseSettings):
@@ -24,18 +22,28 @@ class Settings(BaseSettings):
     API_V1_STR: str = "/api/v1"
     PROJECT_NAME: str = "Resumable Chat"
     ENVIRONMENT: Literal["local", "staging", "production"] = "local"
-    FRONTEND_HOST: str = "http://localhost:5173"
+    # Where the browser reaches the app (the frontend, which proxies /api).
+    # Google redirects to FRONTEND_HOST/api/oauth/google/callback.
+    FRONTEND_HOST: str = "http://localhost:3000"
 
-    BACKEND_CORS_ORIGINS: Annotated[
-        list[AnyUrl] | str, BeforeValidator(parse_cors)
-    ] = []
+    # Signs session JWTs and the OAuth state cookie. The default is for
+    # ENVIRONMENT=local only; elsewhere set a random value of 32+ bytes.
+    SECRET_KEY: SecretStr = SecretStr(LOCAL_SECRET_KEY)
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 8
+    # Google OAuth client (console.cloud.google.com > Credentials); sign-in
+    # answers 503 while unset.
+    GOOGLE_CLIENT_ID: str | None = None
+    GOOGLE_CLIENT_SECRET: SecretStr | None = None
+    # OpenID discovery document; the e2e stack points it at a mock server.
+    GOOGLE_DISCOVERY_URL: str = (
+        "https://accounts.google.com/.well-known/openid-configuration"
+    )
 
     @computed_field  # type: ignore[prop-decorator]
     @property
-    def all_cors_origins(self) -> list[str]:
-        return [str(origin).rstrip("/") for origin in self.BACKEND_CORS_ORIGINS] + [
-            self.FRONTEND_HOST
-        ]
+    def COOKIE_SECURE(self) -> bool:
+        """Secure cookies everywhere but local (the dev server is plain http)."""
+        return self.ENVIRONMENT != "local"
 
     POSTGRES_SERVER: str = "localhost"
     POSTGRES_PORT: int = 5432
@@ -87,6 +95,13 @@ class Settings(BaseSettings):
     # interrupted. Keep it under the container's stop timeout (ECS: at most
     # 120 s), so they end cleanly before SIGKILL.
     RUN_SHUTDOWN_TIMEOUT_SECONDS: float = 110
+
+    @model_validator(mode="after")
+    def _enforce_secret_key(self) -> Self:
+        key = self.SECRET_KEY.get_secret_value()
+        if self.ENVIRONMENT != "local" and (key == LOCAL_SECRET_KEY or len(key) < 32):
+            raise ValueError("Set SECRET_KEY (32+ bytes) outside ENVIRONMENT=local")
+        return self
 
 
 settings = Settings()

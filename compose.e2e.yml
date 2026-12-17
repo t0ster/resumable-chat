@@ -23,10 +23,18 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-app}
       REDIS_URL: redis://redis:6379/0
       LLM_MODEL: echo # fake model (backend/app/agent/echo_model.py)
+      # Google sign-in against the oidc mock; the browser (playwright) and
+      # the backend both reach it as oidc:9400, so its issuer matches.
+      FRONTEND_HOST: http://frontend:3000
+      GOOGLE_DISCOVERY_URL: http://oidc:9400/.well-known/openid-configuration
+      GOOGLE_CLIENT_ID: e2e-client
+      GOOGLE_CLIENT_SECRET: e2e-secret
     depends_on:
       db:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      oidc:
         condition: service_healthy
     healthcheck:
       test:
@@ -34,6 +42,24 @@ services:
         - python
         - -c
         - "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/v1/utils/health-check/')"
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  # Stands in for Google (https://github.com/geigerzaehler/oidc-provider-mock).
+  # The user's claims match GOOGLE_USER in frontend/tests/auth.ts.
+  oidc:
+    image: ghcr.io/geigerzaehler/oidc-provider-mock:0.4.8
+    command:
+      - --require-nonce
+      - --user-claims
+      - '{"sub": "e2e-google-user", "email": "e2e-google@example.com", "email_verified": true, "name": "E2E Google"}'
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:9400/.well-known/openid-configuration')"
       interval: 5s
       timeout: 5s
       retries: 20

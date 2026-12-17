@@ -40,6 +40,19 @@ class LlmConfig:
     model_kwargs: Mapping[str, Any] = field(default_factory=dict[str, Any])
 
 
+@dataclass(frozen=True)
+class AuthConfig:
+    """Google sign-in: the OAuth client, and where browsers reach the app."""
+
+    # Name of a Secrets Manager secret created outside this stack, JSON:
+    #   {"client_id": "...", "client_secret": "..."}
+    google_secret_name: str
+    # The origin browsers open (scheme, host, port; no trailing slash). Google
+    # redirects to <frontend_host>/api/oauth/google/callback: register that on
+    # the OAuth client. Must be https outside localhost (cookies are Secure).
+    frontend_host: str
+
+
 class ChatStack(cdk.Stack):
     """Everything the app needs, deployed as one CloudFormation stack."""
 
@@ -49,6 +62,7 @@ class ChatStack(cdk.Stack):
         construct_id: str,
         *,
         llm: LlmConfig,
+        auth: AuthConfig,
         **kwargs: object,
     ) -> None:
         super().__init__(scope, construct_id, **kwargs)  # type: ignore[arg-type]
@@ -167,6 +181,19 @@ class ChatStack(cdk.Stack):
             self, "LlmSecret", llm.secret_name
         )
 
+        google_secret = secretsmanager.Secret.from_secret_name_v2(
+            self, "GoogleSecret", auth.google_secret_name
+        )
+
+        # Signs session cookies (backend SECRET_KEY); generated once.
+        session_secret = secretsmanager.Secret(
+            self,
+            "SessionSecret",
+            generate_secret_string=secretsmanager.SecretStringGenerator(
+                password_length=48, exclude_punctuation=True
+            ),
+        )
+
         backend_task = ecs.FargateTaskDefinition(
             self,
             "BackendTask",
@@ -188,6 +215,7 @@ class ChatStack(cdk.Stack):
                     f"redis://{self.cache.attr_redis_endpoint_address}"
                     f":{self.cache.attr_redis_endpoint_port}/0"
                 ),
+                "FRONTEND_HOST": auth.frontend_host,
                 "LLM_MODEL": llm.model,
                 **(
                     {"LLM_MODEL_KWARGS": json.dumps(llm.model_kwargs)}
@@ -205,6 +233,13 @@ class ChatStack(cdk.Stack):
                 ),
                 "LLM_API_KEY": ecs.Secret.from_secrets_manager(llm_secret, "api_key"),
                 "LLM_BASE_URL": ecs.Secret.from_secrets_manager(llm_secret, "base_url"),
+                "SECRET_KEY": ecs.Secret.from_secrets_manager(session_secret),
+                "GOOGLE_CLIENT_ID": ecs.Secret.from_secrets_manager(
+                    google_secret, "client_id"
+                ),
+                "GOOGLE_CLIENT_SECRET": ecs.Secret.from_secrets_manager(
+                    google_secret, "client_secret"
+                ),
             },
             health_check=ecs.HealthCheck(
                 command=[

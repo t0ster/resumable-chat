@@ -8,7 +8,13 @@ from app import crud
 from app.agent import runs
 from app.agent.ui_messages import to_human_message, to_ui_messages
 from app.agent.ui_stream import UI_MESSAGE_STREAM_HEADERS, to_ui_message_sse
-from app.api.deps import GraphDep, RedisDep, SessionDep, SessionFactoryDep
+from app.api.deps import (
+    CurrentUser,
+    GraphDep,
+    RedisDep,
+    SessionDep,
+    SessionFactoryDep,
+)
 from app.models import (
     ChatCursor,
     ChatDetailPublic,
@@ -18,17 +24,24 @@ from app.models import (
     InvalidCursorError,
 )
 
-router = APIRouter(prefix="/chats", tags=["chats"])
+# Every route needs a signed-in user (401 otherwise) and sees only their
+# chats: another user's chat answers 404, as if it didn't exist.
+router = APIRouter(
+    prefix="/chats",
+    tags=["chats"],
+    responses={401: {"description": "Not signed in"}},
+)
 
 
 @router.get("")
 async def read_chats(
     session: SessionDep,
+    user: CurrentUser,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: str | None = None,
 ) -> ChatsPublic:
     """
-    List chats, most recently updated first (ties broken by id).
+    List your chats, most recently updated first (ties broken by id).
 
     Cursor paged: pass the response's `next_cursor` as `cursor` for the next
     page; it is `null` on the last page. Messages and `active_run_id` are not
@@ -41,7 +54,7 @@ async def read_chats(
         except InvalidCursorError:
             raise HTTPException(status_code=422, detail="Invalid cursor") from None
     chats, next_cursor = await crud.list_chats(
-        session=session, limit=limit, cursor=after
+        session=session, owner_id=user.id, limit=limit, cursor=after
     )
     return ChatsPublic(
         data=[ChatPublic.model_validate(chat) for chat in chats],
@@ -51,7 +64,11 @@ async def read_chats(
 
 @router.get("/{chat_id}")
 async def read_chat(
-    session: SessionDep, redis: RedisDep, graph: GraphDep, chat_id: uuid.UUID
+    session: SessionDep,
+    user: CurrentUser,
+    redis: RedisDep,
+    graph: GraphDep,
+    chat_id: uuid.UUID,
 ) -> ChatDetailPublic:
     """
     Get a chat with its saved messages and the run in progress, if any.
@@ -61,7 +78,7 @@ async def read_chat(
     the reply being generated: if `active_run_id` is set, the client joins
     `GET /chats/{chat_id}/stream` to replay and follow it.
     """
-    chat = await crud.get_chat(session=session, chat_id=chat_id)
+    chat = await crud.get_chat(session=session, chat_id=chat_id, owner_id=user.id)
     if not chat:
         raise HTTPException(status_code=404, detail="Chat not found")
 
@@ -83,11 +100,13 @@ async def read_chat(
     response_class=StreamingResponse,
     responses={
         200: {"content": {"text/event-stream": {}}},
+        404: {"description": "The id is another user's chat"},
         409: {"description": "Chat already has a run in progress"},
     },
 )
 async def create_chat_stream(
     session: SessionDep,
+    user: CurrentUser,
     session_factory: SessionFactoryDep,
     redis: RedisDep,
     graph: GraphDep,
@@ -107,7 +126,11 @@ async def create_chat_stream(
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e))
     # useChat picks the chat id on the client: the first message creates it.
-    chat = await crud.get_or_create_chat(session=session, chat_id=body.id)
+    chat = await crud.get_or_create_chat(
+        session=session, chat_id=body.id, owner_id=user.id
+    )
+    if not chat:
+        raise HTTPException(status_code=404, detail="Chat not found")
     if await crud.resolve_active_run(session=session, redis=redis, chat=chat):
         raise HTTPException(status_code=409, detail="Chat has a run in progress")
     try:
@@ -142,7 +165,7 @@ async def create_chat_stream(
     },
 )
 async def read_chat_stream(
-    session: SessionDep, redis: RedisDep, chat_id: uuid.UUID
+    session: SessionDep, user: CurrentUser, redis: RedisDep, chat_id: uuid.UUID
 ) -> Response:
     """
     Rejoin the chat's run in progress: its whole reply so far, then live
@@ -150,7 +173,7 @@ async def read_chat_stream(
 
     204 if there is none (what useChat's `resume` expects).
     """
-    chat = await crud.get_chat(session=session, chat_id=chat_id)
+    chat = await crud.get_chat(session=session, chat_id=chat_id, owner_id=user.id)
     if not chat:
         raise HTTPException(status_code=404, detail="Chat not found")
     run_id = await crud.resolve_active_run(session=session, redis=redis, chat=chat)

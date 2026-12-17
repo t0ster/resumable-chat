@@ -2,5 +2,6 @@
 set -e
 set -x
 
-# Create app and checkpoint tables
+# App tables (migrations), then LangGraph's checkpoint tables
+alembic upgrade head
 python app/initial_data.py
