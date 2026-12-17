@@ -36,7 +36,6 @@ test("sends a message and shows the streamed reply", async ({
   // fetched again. Time for a reload, had there been one.
   await page.waitForTimeout(1000)
   expect(chatLoads()).toBe(loadsOnOpen)
-  // Saved: the turn is still there after a reload.
   await page.reload()
   await expect(page.getByText("Hi there", { exact: true })).toBeVisible()
   await expect(page.getByText("Echo: Hi there")).toBeVisible()
@@ -63,7 +62,6 @@ test("shows a failed reply with a retry", async ({ page, request }) => {
   await page.getByRole("button", { name: "Retry" }).click()
   await expect(page.getByText("Echo: [fail-once] Hi")).toBeVisible()
   await expect(page.getByText("An error occurred.")).toBeHidden()
-  // The retry resent the same message instead of adding another.
   await expect(page.getByText("[fail-once] Hi", { exact: true })).toHaveCount(1)
   await page.reload()
   await expect(page.getByText("[fail-once] Hi", { exact: true })).toHaveCount(1)
@@ -94,7 +92,6 @@ test("shows an interrupted reply with a retry", async ({ page, request }) => {
   await interruptRun(request, chat.id)
 
   await expect(page.getByText("The reply was interrupted.")).toBeVisible()
-  // Not saved: after a reload it shows the same way.
   await page.reload()
   await expect(page.getByText("The reply was interrupted.")).toBeVisible()
   await page.getByRole("button", { name: "Retry" }).click()
@@ -127,7 +124,6 @@ test("reconnects to a reply that ended while the stream was cut", async ({
 
   await send(page, "Cut off")
 
-  // Nothing is fetched on its own, and whether the run goes on is unknown.
   await expect(page.getByText("Connection lost.")).toBeVisible()
   await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
   await expectSendingDisabled(page)
@@ -164,7 +160,6 @@ test("shows an interrupted reply after reconnecting", async ({
 // Long enough to reload and reconnect, more than once, mid-reply.
 const LONGER_MESSAGE = `Tell me ${"more and ".repeat(100)}more`
 
-/** Sending is off during a run (the backend would answer 409). */
 async function expectSendingDisabled(page: Page) {
   await page.getByRole("textbox", { name: "Message" }).fill("Another one")
   await expect(page.getByRole("button", { name: "Send" })).toBeDisabled()
@@ -225,7 +220,6 @@ for (const [name, cut] of [
     await expect(page.getByRole("button", { name: "Retry" })).toBeHidden()
     await expectSendingDisabled(page)
 
-    // The next one gets the whole reply.
     await page.getByRole("button", { name: "Reconnect" }).click()
     await expect(page.getByText(`Echo: ${LONGER_MESSAGE}`)).toBeVisible({
       timeout: 15_000,
@@ -242,8 +236,6 @@ test("starts a new chat", async ({ page }) => {
   const text = `${uniquePrefix()} first message`
   await send(page, text)
 
-  // The chat now exists: the page moves to its URL and the reply keeps
-  // streaming there.
   await expect(page).toHaveURL(/\/chats\/[0-9a-f-]{36}$/)
   await expect(page.getByText(`Echo: ${text}`)).toBeVisible()
   const chatId = new URL(page.url()).pathname.split("/").at(-1)

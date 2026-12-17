@@ -44,8 +44,8 @@ import {
 } from "@/components/ui/sidebar"
 import { TooltipProvider } from "@/components/ui/tooltip"
 
-// Layout for every page with the chat list in a sidebar; signed out, every
-// page is the sign-in page instead.
+// Signed out, every page is the sign-in page instead.
+
 export const Route = createFileRoute("/_app")({
   loader: async () => {
     try {
@@ -238,7 +238,6 @@ function useChatList(firstPage: ChatList, version: number) {
   return { chats, hasMore: cursor !== null, loading, error, loadMore }
 }
 
-/** `top`, then the chats of `rest` not in it. */
 function mergeOnTop(top: ChatList["data"], rest: ChatList["data"]) {
   const ids = new Set(top.map((chat) => chat.id))
   return [...top, ...rest.filter((chat) => !ids.has(chat.id))]

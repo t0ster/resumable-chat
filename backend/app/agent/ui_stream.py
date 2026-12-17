@@ -22,7 +22,6 @@ from langchain_core.messages import (
 
 Part = dict[str, Any]
 
-# Response headers of the UI message stream.
 UI_MESSAGE_STREAM_HEADERS = {
     "cache-control": "no-cache",
     "x-vercel-ai-ui-message-stream": "v1",

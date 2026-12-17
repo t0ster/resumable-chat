@@ -63,6 +63,5 @@ test("loads more pages until the end", async ({ page, request }) => {
     await expect(page.getByRole("button", { name: "Loading…" })).toBeHidden()
   }
 
-  // Every chat once, newest first: no gaps or duplicates across pages.
   await expect(chatLinks(page, prefix)).toHaveText([...titles].reverse())
 })

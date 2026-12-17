@@ -52,7 +52,6 @@ class Chat(ChatBase, table=True):
 
     # Also the LangGraph thread_id: the chat's messages live in the checkpointer.
     id: uuid.UUID = Field(default_factory=uuid.uuid4, primary_key=True)
-    # The owner: only they can see or use the chat.
     user_id: uuid.UUID = Field(foreign_key="user.id", ondelete="CASCADE")
     # Set while a run is generating; the only durable run state. Everything
     # else about a run lives in Redis (run:{id} hash, events, heartbeat).

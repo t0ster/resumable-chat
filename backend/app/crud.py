@@ -133,7 +133,6 @@ async def claim_run(*, session: AsyncSession, chat: Chat, run_id: uuid.UUID) -> 
 async def release_run(
     *, session: AsyncSession, chat_id: uuid.UUID, run_id: uuid.UUID
 ) -> None:
-    """Clear the chat's active run, if it is still run_id."""
     # Conditional: only clear if this run is still the active one, so a run
     # started in the meantime is never released by mistake.
     await session.exec(

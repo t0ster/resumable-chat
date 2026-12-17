@@ -2,7 +2,6 @@
 // the callback sets an HttpOnly session cookie and redirects to "/".
 export const SIGN_IN_URL = "/api/oauth/google/login"
 
-/** An API request was refused for want of a (valid) session. */
 export class UnauthorizedError extends Error {
   constructor() {
     super("Not signed in")

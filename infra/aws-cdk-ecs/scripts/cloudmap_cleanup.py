@@ -65,7 +65,6 @@ def main() -> None:
         running |= {arn.rsplit("/", 1)[-1] for arn in arns}
     if not running:
         raise SystemExit("no running backend task: refusing to clean up")
-
     # Cloud Map instances.
     stale = [i for i in instances if i["Id"] not in running]
     print(f"{len(instances)} instances, {len(stale)} stale")

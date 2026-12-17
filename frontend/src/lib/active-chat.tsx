@@ -53,7 +53,6 @@ function emitEnd(chat: UIChat<UIMessage>, end: StreamEnd) {
   for (const listener of endListeners.get(chat) ?? []) listener(end)
 }
 
-/** Calls `onEnd` each time one of the chat's streams ends. */
 export function useStreamEnd(
   chat: UIChat<UIMessage>,
   onEnd: (end: StreamEnd) => void
@@ -94,8 +93,8 @@ export function ActiveChatProvider({
         id,
         messages,
         transport: new DefaultChatTransport({
-          // POST /api/chats sends; resumeStream (on open, or Reconnect) rejoins a run in
-          // progress at GET /api/chats/{id}/stream.
+          // resumeStream rejoins at GET /api/chats/{id}/stream.
+
           api: "/api/chats",
           // The backend has the history: send only the new message. Retry
           // (regenerate) resends the last user message with its id, and the
@@ -133,7 +132,6 @@ export function ActiveChatProvider({
           // Errors were reported by onError (called first).
           if (isError) return
           if (finishReason === undefined) return emitEnd(chat, "lost")
-          // The backend bumped the chat's updated_at.
           setChatsVersion((v) => v + 1)
           emitEnd(chat, "finished")
         },

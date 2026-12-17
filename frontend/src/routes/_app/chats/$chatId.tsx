@@ -43,8 +43,6 @@ function ChatPageContent({ data }: { data: Chat }) {
   // Its messages come from this first load only: after that, what useChat
   // streamed is the truth, and the chat is never reloaded after a reply.
   const chat = useActiveChat().getChat(data.id, data.messages)
-  // resume: on open, rejoin a run in progress (GET /api/chats/{id}/stream
-  // replays the reply from the start, then follows it; 204 if there is none).
   const { setMessages, status, resumeStream } = useChat({
     chat,
     resume: true,
