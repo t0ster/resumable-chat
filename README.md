@@ -4,8 +4,13 @@
 
 A full-stack AI chat example showing how to stream LangGraph responses from a Python API to a TypeScript frontend and deploy both services on AWS.
 
-<!-- Demo video: replace this comment with the GitHub attachment URL. -->
-*Demo video coming soon.*
+**Streaming a Markdown table** · 11s
+
+https://github.com/user-attachments/assets/0bc5ec71-f373-4248-af6e-b4e6fa86d2f2
+
+**Resuming a reply after a page reload** · 12s
+
+https://github.com/user-attachments/assets/11136534-b56a-4a88-819a-d5434f09c329
 
 ## Stack and features
 
